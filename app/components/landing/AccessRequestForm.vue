@@ -294,7 +294,7 @@ async function copyId() {
   width: 100%;
   padding: clamp(1.35rem, 3vw, 2.25rem);
   border-radius: 18px;
-  background: #13141a;
+  background: #0c0c0c;
   border: 1px solid rgba(212, 173, 85, 0.34);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
   overflow: hidden;
@@ -356,7 +356,7 @@ async function copyId() {
   padding: 0.78rem 0.92rem;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #0a0b0f;
+  background: #050505;
   color: var(--ink);
   font-family: inherit;
   font-size: 0.88rem;
@@ -511,7 +511,7 @@ async function copyId() {
   gap: 1rem;
   padding: 1rem 1.15rem;
   border-radius: 12px;
-  background: rgba(4, 4, 6, 0.9);
+  background: #050505;
   border: 1px dashed rgba(212, 173, 85, 0.45);
 }
 

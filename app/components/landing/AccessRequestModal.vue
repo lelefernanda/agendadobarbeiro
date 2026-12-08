@@ -82,7 +82,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   border-radius: 20px;
-  background: #13141a;
+  background: #0c0c0c;
   border: 1px solid rgba(212, 173, 85, 0.42);
   box-shadow:
     0 32px 90px rgba(0, 0, 0, 0.92),
@@ -98,7 +98,7 @@ onBeforeUnmount(() => {
   gap: 1rem;
   padding: 1.25rem 1.35rem 1.05rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-  background: #171820;
+  background: #111111;
   flex-shrink: 0;
 }
 
