@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ArrowRight, Check, Copy, MessageCircle, Plus, Trash2, Users } from 'lucide-vue-next'
+import { ArrowRight, Check, Copy, Loader2, MessageCircle, Plus, Trash2, Users } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from '~/composables/useI18n'
+import { useSupabase } from '~/composables/useSupabase'
 
 // Substitua pelo seu número real de WhatsApp comercial (DDI 55 + DDD + número)
 const SUPPORT_WHATSAPP_NUMBER = '5511999999999'
@@ -27,6 +28,8 @@ const form = reactive({
 
 const generatedId = ref('')
 const submitted = ref(false)
+const saving = ref(false)
+const saveError = ref('')
 const copied = ref(false)
 
 function addBarberRow() {
@@ -50,10 +53,41 @@ function generateRequestId() {
   return `ID-BRB-${randomCode}`
 }
 
-function handleSubmit() {
-  if (!form.name.trim() || !form.phone.trim() || !form.email.trim()) return
-  generatedId.value = generateRequestId()
-  submitted.value = true
+async function handleSubmit() {
+  if (!form.name.trim() || !form.phone.trim() || !form.email.trim() || saving.value) return
+
+  saving.value = true
+  saveError.value = ''
+  const protocol = generateRequestId()
+
+  try {
+    const supabase = useSupabase()
+    const { error } = await supabase.from('access_requests').insert({
+      protocol_code: protocol,
+      owner_name: form.name.trim(),
+      barbershop_name: form.barbershopName.trim(),
+      address: form.cityAddress.trim(),
+      email: form.email.trim(),
+      phone: form.phone.trim(),
+      requested_barbers: filledBarbers.value.map((b) => ({
+        name: b.name.trim(),
+        contact: b.contact.trim(),
+      })),
+      status: 'pending',
+    })
+
+    if (error) {
+      saveError.value = t.value.form.saveError
+      return
+    }
+
+    generatedId.value = protocol
+    submitted.value = true
+  } catch {
+    saveError.value = t.value.form.saveError
+  } finally {
+    saving.value = false
+  }
 }
 
 function resetForm() {
@@ -163,10 +197,13 @@ async function copyId() {
         </div>
       </div>
 
+      <p v-if="saveError" class="error-banner full-span">{{ saveError }}</p>
+
       <div class="actions full-span">
-        <button type="submit" class="pill-primary">
-          <span>{{ t.form.submitBtn }}</span>
-          <ArrowRight :size="15" />
+        <button type="submit" class="pill-primary" :disabled="saving">
+          <Loader2 v-if="saving" :size="15" class="spin" />
+          <span>{{ saving ? t.form.savingBtn : t.form.submitBtn }}</span>
+          <ArrowRight v-if="!saving" :size="15" />
         </button>
         <a
           :href="`https://wa.me/${SUPPORT_WHATSAPP_NUMBER}`"
@@ -521,5 +558,28 @@ async function copyId() {
 .muted-val {
   color: var(--ink-muted);
   font-size: 0.8rem;
+}
+
+.error-banner {
+  margin: 0;
+  padding: 0.72rem 0.9rem;
+  border-radius: 10px;
+  background: rgba(226, 114, 114, 0.12);
+  border: 1px solid rgba(226, 114, 114, 0.4);
+  color: #f4a4a4;
+  font-size: 0.82rem;
+}
+
+.spin {
+  animation: spinAnim 0.9s linear infinite;
+}
+
+@keyframes spinAnim {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

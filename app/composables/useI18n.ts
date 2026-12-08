@@ -171,6 +171,8 @@ export interface Translations {
     barberContactPlaceholder: string
     removeBarberLabel: string
     submitBtn: string
+    savingBtn: string
+    saveError: string
     whatsappDirectBtn: string
     confirmedEyebrow: string
     protocolLabel: string
@@ -454,6 +456,8 @@ const dictionaries: Record<Locale, Translations> = {
       barberContactPlaceholder: 'Telefone ou e-mail do barbeiro',
       removeBarberLabel: 'Remover barbeiro',
       submitBtn: 'Solicitar acesso',
+      savingBtn: 'Registrando solicitação...',
+      saveError: 'Não foi possível salvar agora. Tente novamente ou fale direto no WhatsApp.',
       whatsappDirectBtn: 'Falar no WhatsApp',
       confirmedEyebrow: 'Solicitação pronta para envio',
       protocolLabel: 'Seu código de protocolo',
@@ -736,6 +740,8 @@ const dictionaries: Record<Locale, Translations> = {
       barberContactPlaceholder: 'Barber phone or email',
       removeBarberLabel: 'Remove barber',
       submitBtn: 'Request access',
+      savingBtn: 'Submitting request...',
+      saveError: 'Could not save right now. Please try again or reach us directly on WhatsApp.',
       whatsappDirectBtn: 'Chat on WhatsApp',
       confirmedEyebrow: 'Request ready to send',
       protocolLabel: 'Your request code',
@@ -1018,6 +1024,8 @@ const dictionaries: Record<Locale, Translations> = {
       barberContactPlaceholder: 'Teléfono o correo del barbero',
       removeBarberLabel: 'Eliminar barbero',
       submitBtn: 'Solicitar acceso',
+      savingBtn: 'Registrando solicitud...',
+      saveError: 'No pudimos guardar ahora. Inténtalo de nuevo o escríbenos directo por WhatsApp.',
       whatsappDirectBtn: 'Hablar por WhatsApp',
       confirmedEyebrow: 'Solicitud lista para enviar',
       protocolLabel: 'Tu código de protocolo',
