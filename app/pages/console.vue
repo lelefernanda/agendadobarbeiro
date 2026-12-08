@@ -1,28 +1,35 @@
 <script setup lang="ts">
 import {
   Building2,
+  CalendarCheck,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Dices,
+  Eye,
   Inbox,
   KeyRound,
+  LayoutDashboard,
   Loader2,
   LogOut,
   Mail,
   MessageCircle,
   PauseCircle,
   Plus,
-  RefreshCw,
+  Save,
   Search,
   ShieldBan,
   Store,
   Trash2,
   UserPlus,
   Users,
+  Wallet,
   X,
 } from 'lucide-vue-next'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import OverviewSection from '~/components/console/OverviewSection.vue'
+import ShopInspectorModal from '~/components/console/ShopInspectorModal.vue'
 import { useAuth } from '~/composables/useAuth'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
@@ -32,6 +39,12 @@ type RequestRow = Database['public']['Tables']['access_requests']['Row']
 type ProfileRow = Database['public']['Tables']['profiles']['Row']
 type BarbershopRow = Database['public']['Tables']['barbershops']['Row']
 type BarberLinkRow = Database['public']['Tables']['barbershop_barbers']['Row']
+type ServiceRow = Database['public']['Tables']['services']['Row']
+type ClientRow = Database['public']['Tables']['clients']['Row']
+type AppointmentRow = Database['public']['Tables']['appointments']['Row']
+type CashRow = Database['public']['Tables']['cash_transactions']['Row']
+
+type ConsoleTab = 'overview' | 'requests' | 'shops' | 'users' | 'create'
 
 interface BatchBarberDraft {
   id: number
@@ -67,6 +80,7 @@ interface CreatedSummary {
 
 const PASS_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
 const PASS_DIGITS = '23456789'
+const DAY_NAMES = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
 
 function generatePassword(prefix = 'BRB'): string {
   const randomIdx = (max: number) => {
@@ -88,20 +102,37 @@ function generatePassword(prefix = 'BRB'): string {
 const { profile, resolveSessionContext, signOut } = useAuth()
 
 const authorized = ref(false)
-const loadingData = ref(true)
-const activeTab = ref<'requests' | 'shops' | 'users' | 'create'>('requests')
+const initialLoading = ref(true)
+const activeTab = ref<ConsoleTab>('overview')
 
+// Dados globais da plataforma
 const requests = ref<RequestRow[]>([])
 const shops = ref<BarbershopRow[]>([])
 const profiles = ref<ProfileRow[]>([])
 const barberLinks = ref<BarberLinkRow[]>([])
+const services = ref<ServiceRow[]>([])
+const clients = ref<ClientRow[]>([])
+const appointments = ref<AppointmentRow[]>([])
+const cashTransactions = ref<CashRow[]>([])
 
+// Filtros
+const requestSearch = ref('')
 const requestFilter = ref<'all' | 'pending' | 'approved' | 'rejected'>('pending')
 const shopSearch = ref('')
 const shopStatusFilter = ref<'all' | AccessStatus>('all')
+const shopCityFilter = ref<string>('all')
 const userSearch = ref('')
 const userRoleFilter = ref<'all' | 'owner' | 'barber'>('all')
 const userStatusFilter = ref<'all' | AccessStatus>('all')
+const userShopFilter = ref<string>('all')
+
+// Anotações privadas por solicitação
+const requestNotesDraft = reactive<Record<string, string>>({})
+const savingNoteId = ref<string | null>(null)
+
+// Raio-X da Barbearia
+const inspectedShopId = ref<string | null>(null)
+const inspectedShop = computed(() => shops.value.find((s) => s.id === inspectedShopId.value) ?? null)
 
 const toastMsg = ref('')
 const copiedSlug = ref('')
@@ -145,12 +176,17 @@ const accountForm = reactive({
   barbers: [] as BatchBarberDraft[],
 })
 
-// Modal de troca de senha (controlada exclusivamente pelo Master)
+// Modal de troca de senha
 const resetModalUser = ref<ProfileRow | null>(null)
 const resetNewPassword = ref('')
 const resettingPassword = ref(false)
 const resetError = ref('')
 const resetConfirmedPassword = ref('')
+
+// Controle de sincronização automática silenciosa
+let syncInterval: ReturnType<typeof setInterval> | null = null
+let realtimeChannel: ReturnType<ReturnType<typeof useSupabase>['channel']> | null = null
+let isFetching = false
 
 function notify(msg: string) {
   toastMsg.value = msg
@@ -166,6 +202,39 @@ function slugify(val: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
+}
+
+function formatMoney(cents: number): string {
+  return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+}
+
+function formatDateTime(iso: string): string {
+  return new Date(iso).toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function formatDateShort(iso: string): string {
+  return new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+}
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/)
+  return ((parts[0]?.[0] || '') + (parts[1]?.[0] || parts[0]?.[1] || '')).toUpperCase() || 'U'
+}
+
+function formatWorkDays(days: number[]): string {
+  if (!days || days.length === 0) return 'Sem dias'
+  return days
+    .slice()
+    .sort((a, b) => a - b)
+    .map((d) => DAY_NAMES[d] ?? '')
+    .filter(Boolean)
+    .join(', ')
 }
 
 function statusLabel(status: AccessStatus): string {
@@ -210,23 +279,47 @@ function regenerateBarberPassword(barber: BatchBarberDraft) {
   barber.password = generatePassword('BAR')
 }
 
-async function fetchAll() {
-  loadingData.value = true
+async function fetchAll(silent = false) {
+  if (isFetching) return
+  isFetching = true
+  if (!silent) initialLoading.value = true
   try {
     const supabase = useSupabase()
-    const [reqRes, shopRes, profRes, linkRes] = await Promise.all([
+    const [reqRes, shopRes, profRes, linkRes, srvRes, cliRes, apptRes, cashRes] = await Promise.all([
       supabase.from('access_requests').select('*').order('created_at', { ascending: false }),
       supabase.from('barbershops').select('*').order('created_at', { ascending: false }),
       supabase.from('profiles').select('*').neq('role', 'master').order('created_at', { ascending: false }),
       supabase.from('barbershop_barbers').select('*').order('created_at', { ascending: false }),
+      supabase.from('services').select('*').order('created_at', { ascending: false }),
+      supabase.from('clients').select('*').order('created_at', { ascending: false }),
+      supabase.from('appointments').select('*').order('scheduled_at', { ascending: false }),
+      supabase.from('cash_transactions').select('*').order('occurred_at', { ascending: false }),
     ])
 
     requests.value = reqRes.data ?? []
     shops.value = shopRes.data ?? []
     profiles.value = profRes.data ?? []
     barberLinks.value = linkRes.data ?? []
+    services.value = srvRes.data ?? []
+    clients.value = cliRes.data ?? []
+    appointments.value = apptRes.data ?? []
+    cashTransactions.value = cashRes.data ?? []
+
+    // Inicializa rascunhos de notas privadas sem sobrescrever o que estiver sendo editado
+    for (const r of requests.value) {
+      if (!(r.id in requestNotesDraft)) {
+        requestNotesDraft[r.id] = r.notes ?? ''
+      }
+    }
   } finally {
-    loadingData.value = false
+    initialLoading.value = false
+    isFetching = false
+  }
+}
+
+function handleVisibilityOrFocus() {
+  if (document.visibilityState === 'visible') {
+    fetchAll(true)
   }
 }
 
@@ -237,23 +330,59 @@ onMounted(async () => {
     return
   }
   authorized.value = true
-  await fetchAll()
+  await fetchAll(false)
+
+  // Sincronização automática silenciosa (ao voltar para a aba + Realtime + intervalo leve)
+  if (import.meta.client) {
+    window.addEventListener('focus', handleVisibilityOrFocus)
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus)
+
+    const supabase = useSupabase()
+    realtimeChannel = supabase
+      .channel('master-console-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'access_requests' }, () => fetchAll(true))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'barbershops' }, () => fetchAll(true))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => fetchAll(true))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'barbershop_barbers' }, () => fetchAll(true))
+      .subscribe()
+
+    syncInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchAll(true)
+      }
+    }, 30000)
+  }
 })
 
-// Métricas
-const pendingRequestsCount = computed(() => requests.value.filter((r) => r.status === 'pending').length)
-const activeShopsCount = computed(() => shops.value.filter((s) => s.access_status === 'active').length)
-const activeUsersCount = computed(() => profiles.value.filter((p) => p.access_status === 'active').length)
-const blockedCount = computed(
-  () =>
-    profiles.value.filter((p) => p.access_status === 'blocked_temp' || p.access_status === 'blocked_permanent').length +
-    shops.value.filter((s) => s.access_status === 'blocked_temp' || s.access_status === 'blocked_permanent').length,
-)
+onBeforeUnmount(() => {
+  if (import.meta.client) {
+    window.removeEventListener('focus', handleVisibilityOrFocus)
+    document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
+  }
+  if (syncInterval) clearInterval(syncInterval)
+  if (realtimeChannel) {
+    const supabase = useSupabase()
+    supabase.removeChannel(realtimeChannel)
+  }
+})
 
+// Contadores para navegação
+const pendingRequestsCount = computed(() => requests.value.filter((r) => r.status === 'pending').length)
 const ownersList = computed(() => profiles.value.filter((p) => p.role === 'owner'))
+const uniqueCities = computed(() => {
+  const set = new Set<string>()
+  shops.value.forEach((s) => {
+    if (s.city?.trim()) set.add(s.city.trim())
+  })
+  return Array.from(set).sort()
+})
+
+function ownerById(ownerId: string): ProfileRow | undefined {
+  return profiles.value.find((p) => p.id === ownerId)
+}
 
 function ownerNameById(ownerId: string): string {
-  return profiles.value.find((p) => p.id === ownerId)?.full_name ?? 'Dono'
+  return ownerById(ownerId)?.full_name ?? 'Dono'
 }
 
 function shopById(shopId: string): BarbershopRow | undefined {
@@ -268,16 +397,45 @@ function linksForBarber(barberId: string): BarberLinkRow[] {
   return barberLinks.value.filter((l) => l.barber_id === barberId)
 }
 
-// Filtros
+function shopStats(shopId: string) {
+  const team = barberLinks.value.filter((l) => l.barbershop_id === shopId).length
+  const cli = clients.value.filter((c) => c.barbershop_id === shopId).length
+  const appts = appointments.value.filter((a) => a.barbershop_id === shopId).length
+  const income = cashTransactions.value
+    .filter((t) => t.barbershop_id === shopId && t.type === 'income')
+    .reduce((acc, t) => acc + t.amount_cents, 0)
+  return { team, cli, appts, income }
+}
+
+function appointmentsCountForUser(user: ProfileRow): number {
+  if (user.role === 'barber') {
+    return appointments.value.filter((a) => a.barber_id === user.id).length
+  }
+  const ownedIds = new Set(shopsForOwner(user.id).map((s) => s.id))
+  return appointments.value.filter((a) => ownedIds.has(a.barbershop_id)).length
+}
+
+// Listas filtradas
 const filteredRequests = computed(() => {
-  if (requestFilter.value === 'all') return requests.value
-  return requests.value.filter((r) => r.status === requestFilter.value)
+  const q = requestSearch.value.trim().toLowerCase()
+  return requests.value.filter((r) => {
+    if (requestFilter.value !== 'all' && r.status !== requestFilter.value) return false
+    if (!q) return true
+    return (
+      r.barbershop_name.toLowerCase().includes(q) ||
+      r.owner_name.toLowerCase().includes(q) ||
+      r.protocol_code.toLowerCase().includes(q) ||
+      r.email.toLowerCase().includes(q) ||
+      r.address.toLowerCase().includes(q)
+    )
+  })
 })
 
 const filteredShops = computed(() => {
   const q = shopSearch.value.trim().toLowerCase()
   return shops.value.filter((s) => {
     if (shopStatusFilter.value !== 'all' && s.access_status !== shopStatusFilter.value) return false
+    if (shopCityFilter.value !== 'all' && s.city.trim() !== shopCityFilter.value) return false
     if (!q) return true
     return (
       s.name.toLowerCase().includes(q) ||
@@ -294,16 +452,40 @@ const filteredUsers = computed(() => {
   return profiles.value.filter((u) => {
     if (userRoleFilter.value !== 'all' && u.role !== userRoleFilter.value) return false
     if (userStatusFilter.value !== 'all' && u.access_status !== userStatusFilter.value) return false
+    if (userShopFilter.value !== 'all') {
+      const targetShop = userShopFilter.value
+      const belongs =
+        u.role === 'owner'
+          ? shopsForOwner(u.id).some((s) => s.id === targetShop)
+          : linksForBarber(u.id).some((l) => l.barbershop_id === targetShop)
+      if (!belongs) return false
+    }
     if (!q) return true
     return (
       u.full_name.toLowerCase().includes(q) ||
       u.email.toLowerCase().includes(q) ||
-      u.identification_code.toLowerCase().includes(q)
+      u.identification_code.toLowerCase().includes(q) ||
+      (u.phone?.toLowerCase().includes(q) ?? false)
     )
   })
 })
 
 // Ações em Solicitações
+async function saveRequestNote(req: RequestRow) {
+  savingNoteId.value = req.id
+  try {
+    const supabase = useSupabase()
+    const noteText = (requestNotesDraft[req.id] ?? '').trim() || null
+    const { error } = await supabase.from('access_requests').update({ notes: noteText }).eq('id', req.id)
+    if (!error) {
+      req.notes = noteText
+      notify('Anotação interna salva.')
+    }
+  } finally {
+    savingNoteId.value = null
+  }
+}
+
 async function setRequestStatus(req: RequestRow, status: 'approved' | 'rejected') {
   const supabase = useSupabase()
   const { error } = await supabase.from('access_requests').update({ status }).eq('id', req.id)
@@ -330,7 +512,6 @@ function prefillFromRequest(req: RequestRow) {
   accountForm.shop_city = req.address.split('—').pop()?.trim() || ''
   accountForm.shop_whatsapp = req.phone
 
-  // Puxa automaticamente todos os barbeiros enviados pelo dono na solicitação
   const reqBarbers = parseRequestedBarbers(req.requested_barbers)
   accountForm.barbers = reqBarbers
     .filter((b) => (b.name?.trim() || '') !== '' || (b.contact?.trim() || '') !== '')
@@ -541,7 +722,6 @@ async function handleCreateAccount() {
   createError.value = ''
   createdSummary.value = null
 
-  // Valida barbeiros marcados para criação junto com o dono
   const includedBarbers = accountForm.role === 'owner' ? accountForm.barbers.filter((b) => b.include) : []
   for (const b of includedBarbers) {
     if (!b.full_name.trim() || !b.email.trim() || !b.email.includes('@')) {
@@ -642,7 +822,7 @@ async function handleCreateAccount() {
       shop_whatsapp: '',
       barbers: [],
     })
-    await fetchAll()
+    await fetchAll(true)
   } catch (err: unknown) {
     const msg =
       (err as { data?: { statusMessage?: string }; statusMessage?: string })?.data?.statusMessage ||
@@ -714,666 +894,792 @@ async function copyShopLink(slug: string) {
   }, 1800)
 }
 
-function waDirectUrl(phone: string, text: string): string {
+function waDirectUrl(phone: string, text = ''): string {
   const digits = phone.replace(/\D/g, '')
   const withCountry = digits.startsWith('55') ? digits : `55${digits}`
-  return `https://wa.me/${withCountry}?text=${encodeURIComponent(text)}`
+  return text ? `https://wa.me/${withCountry}?text=${encodeURIComponent(text)}` : `https://wa.me/${withCountry}`
 }
+
+const currentSectionTitle = computed(() => {
+  if (activeTab.value === 'overview') return { title: 'Visão Geral da Plataforma', sub: 'Indicadores globais, fila de aprovação, saúde da rede e desempenho por barbearia' }
+  if (activeTab.value === 'requests') return { title: 'Solicitações de Acesso', sub: 'Pedidos recebidos pela página inicial com anotações privadas e aprovação em lote' }
+  if (activeTab.value === 'shops') return { title: 'Gestão de Barbearias', sub: 'Todas as unidades cadastradas, faturamento, equipe e Raio-X individual' }
+  if (activeTab.value === 'users') return { title: 'Donos & Barbeiros', sub: 'Controle de acessos, agendas vinculadas, bloqueios e troca de senhas' }
+  return { title: 'Liberar Novo Acesso', sub: 'Crie dono, barbearia e toda a equipe de barbeiros com senhas geradas automaticamente' }
+})
 </script>
 
 <template>
-  <div v-if="authorized" class="console-root">
-    <header class="console-header">
-      <div class="container-page header-row">
-        <div class="brand-area">
-          <img src="/imagens/logo-agenda.png" alt="Logo" class="brand-logo" />
-          <div>
-            <strong>Console Administrativo</strong>
-            <small>{{ profile?.full_name }} · {{ profile?.identification_code }}</small>
-          </div>
-        </div>
-
-        <div class="header-actions">
-          <button type="button" class="icon-btn" :disabled="loadingData" @click="fetchAll">
-            <RefreshCw :size="15" :class="{ spin: loadingData }" />
-            <span>Atualizar</span>
-          </button>
-          <button type="button" class="icon-btn danger" @click="signOut">
-            <LogOut :size="15" />
-            <span>Sair</span>
-          </button>
+  <div v-if="authorized" class="console-layout">
+    <!-- SIDEBAR DESKTOP -->
+    <aside class="sidebar">
+      <div class="sb-brand">
+        <img src="/imagens/logo-agenda.png" alt="Agenda do Barbeiro" class="brand-logo" />
+        <div>
+          <strong>Central Master</strong>
+          <small>Agenda do Barbeiro</small>
         </div>
       </div>
-    </header>
 
-    <main class="container-page console-main">
-      <div v-if="toastMsg" class="toast-bar">
-        <CheckCircle2 :size="15" />
-        <span>{{ toastMsg }}</span>
+      <div class="sb-live">
+        <span class="live-dot" />
+        <span>Sincronizado ao vivo</span>
       </div>
 
-      <!-- Cards de resumo -->
-      <section class="stats-grid">
-        <div class="stat-card">
-          <span class="stat-label"><Inbox :size="14" /> Solicitações Pendentes</span>
-          <strong class="stat-num gold">{{ pendingRequestsCount }}</strong>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label"><Store :size="14" /> Barbearias Ativas</span>
-          <strong class="stat-num">{{ activeShopsCount }} <small>/ {{ shops.length }}</small></strong>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label"><Users :size="14" /> Usuários Ativos</span>
-          <strong class="stat-num">{{ activeUsersCount }} <small>/ {{ profiles.length }}</small></strong>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label"><ShieldBan :size="14" /> Bloqueios Atuais</span>
-          <strong class="stat-num warn">{{ blockedCount }}</strong>
-        </div>
-      </section>
-
-      <!-- Navegação entre abas -->
-      <nav class="console-tabs" role="tablist">
+      <nav class="sb-nav" role="tablist">
+        <button type="button" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
+          <LayoutDashboard :size="16" />
+          <span>Visão Geral</span>
+        </button>
         <button type="button" :class="{ active: activeTab === 'requests' }" @click="activeTab = 'requests'">
-          <Inbox :size="15" />
-          <span>Solicitações ({{ pendingRequestsCount }})</span>
+          <Inbox :size="16" />
+          <span>Solicitações</span>
+          <span v-if="pendingRequestsCount > 0" class="nav-pill gold">{{ pendingRequestsCount }}</span>
         </button>
         <button type="button" :class="{ active: activeTab === 'shops' }" @click="activeTab = 'shops'">
-          <Building2 :size="15" />
-          <span>Barbearias ({{ shops.length }})</span>
+          <Building2 :size="16" />
+          <span>Barbearias</span>
+          <span class="nav-pill">{{ shops.length }}</span>
         </button>
         <button type="button" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">
-          <Users :size="15" />
-          <span>Donos &amp; Barbeiros ({{ profiles.length }})</span>
+          <Users :size="16" />
+          <span>Donos &amp; Barbeiros</span>
+          <span class="nav-pill">{{ profiles.length }}</span>
         </button>
         <button type="button" :class="{ active: activeTab === 'create' }" @click="activeTab = 'create'">
-          <UserPlus :size="15" />
+          <UserPlus :size="16" />
           <span>Novo Acesso</span>
         </button>
       </nav>
 
-      <!-- ABA 1: SOLICITAÇÕES -->
-      <section v-if="activeTab === 'requests'" class="panel-box">
-        <div class="toolbar">
-          <h2>Solicitações da Página Inicial</h2>
-          <div class="filter-pills">
-            <button type="button" :class="{ active: requestFilter === 'pending' }" @click="requestFilter = 'pending'">Pendentes</button>
-            <button type="button" :class="{ active: requestFilter === 'approved' }" @click="requestFilter = 'approved'">Aprovadas</button>
-            <button type="button" :class="{ active: requestFilter === 'rejected' }" @click="requestFilter = 'rejected'">Rejeitadas</button>
-            <button type="button" :class="{ active: requestFilter === 'all' }" @click="requestFilter = 'all'">Todas</button>
+      <div class="sb-footer">
+        <div class="master-me">
+          <span class="avatar-circle">{{ initialsOf(profile?.full_name || 'M') }}</span>
+          <div class="me-meta">
+            <strong>{{ profile?.full_name }}</strong>
+            <small>{{ profile?.identification_code }}</small>
           </div>
         </div>
+        <button type="button" class="signout-btn" @click="signOut">
+          <LogOut :size="15" />
+          <span>Sair</span>
+        </button>
+      </div>
+    </aside>
 
-        <div v-if="filteredRequests.length === 0" class="empty-state">
-          Nenhuma solicitação encontrada neste filtro.
+    <!-- ÁREA PRINCIPAL -->
+    <div class="console-content">
+      <!-- TOPBAR MOBILE -->
+      <header class="mobile-header">
+        <div class="mobile-head-row">
+          <div class="sb-brand">
+            <img src="/imagens/logo-agenda.png" alt="Logo" class="brand-logo" />
+            <div>
+              <strong>Central Master</strong>
+              <small class="mobile-live"><span class="live-dot" /> Ao vivo</small>
+            </div>
+          </div>
+          <button type="button" class="signout-mini" @click="signOut">
+            <LogOut :size="15" />
+            <span>Sair</span>
+          </button>
         </div>
 
-        <div v-else class="cards-stack">
-          <article v-for="req in filteredRequests" :key="req.id" class="row-card">
-            <div class="row-top">
-              <div>
-                <span class="code-tag">{{ req.protocol_code }}</span>
-                <h3>{{ req.barbershop_name }}</h3>
-                <p class="row-sub">
-                  Dono: <strong>{{ req.owner_name }}</strong> · {{ req.email }} · {{ req.phone }}
-                </p>
-                <p class="row-sub">Endereço: {{ req.address }}</p>
+        <nav class="mobile-tabs" role="tablist">
+          <button type="button" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
+            <LayoutDashboard :size="14" /> Visão Geral
+          </button>
+          <button type="button" :class="{ active: activeTab === 'requests' }" @click="activeTab = 'requests'">
+            <Inbox :size="14" /> Solicitações ({{ pendingRequestsCount }})
+          </button>
+          <button type="button" :class="{ active: activeTab === 'shops' }" @click="activeTab = 'shops'">
+            <Building2 :size="14" /> Barbearias ({{ shops.length }})
+          </button>
+          <button type="button" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">
+            <Users :size="14" /> Equipes ({{ profiles.length }})
+          </button>
+          <button type="button" :class="{ active: activeTab === 'create' }" @click="activeTab = 'create'">
+            <UserPlus :size="14" /> Novo Acesso
+          </button>
+        </nav>
+      </header>
+
+      <main class="main-wrap">
+        <!-- Cabeçalho contextual da seção -->
+        <div class="page-heading">
+          <div>
+            <h1>{{ currentSectionTitle.title }}</h1>
+            <p>{{ currentSectionTitle.sub }}</p>
+          </div>
+          <button
+            v-if="activeTab !== 'create'"
+            type="button"
+            class="pill-primary sm"
+            @click="activeTab = 'create'"
+          >
+            <UserPlus :size="14" />
+            <span>Novo Acesso</span>
+          </button>
+        </div>
+
+        <div v-if="toastMsg" class="toast-bar">
+          <CheckCircle2 :size="15" />
+          <span>{{ toastMsg }}</span>
+        </div>
+
+        <div v-if="initialLoading" class="loading-box">
+          <Loader2 :size="20" class="spin" />
+          <span>Carregando dados completos da plataforma...</span>
+        </div>
+
+        <!-- ABA 0: VISÃO GERAL EXECUTIVA -->
+        <OverviewSection
+          v-else-if="activeTab === 'overview'"
+          :requests="requests"
+          :shops="shops"
+          :profiles="profiles"
+          :barber-links="barberLinks"
+          :clients="clients"
+          :appointments="appointments"
+          :cash-transactions="cashTransactions"
+          @navigate-tab="activeTab = $event"
+          @approve-request="prefillFromRequest"
+          @inspect-shop="inspectedShopId = $event.id"
+          @reactivate-shop="updateShopStatus($event, 'active')"
+          @reactivate-user="updateUserStatus($event, 'active')"
+        />
+
+        <!-- ABA 1: SOLICITAÇÕES -->
+        <section v-else-if="activeTab === 'requests'" class="panel-box">
+          <div class="toolbar">
+            <div class="search-wrap">
+              <Search :size="15" />
+              <input v-model="requestSearch" type="text" placeholder="Buscar por barbearia, dono, protocolo, cidade ou e-mail..." />
+            </div>
+            <div class="filter-pills">
+              <button type="button" :class="{ active: requestFilter === 'pending' }" @click="requestFilter = 'pending'">Pendentes</button>
+              <button type="button" :class="{ active: requestFilter === 'approved' }" @click="requestFilter = 'approved'">Aprovadas</button>
+              <button type="button" :class="{ active: requestFilter === 'rejected' }" @click="requestFilter = 'rejected'">Rejeitadas</button>
+              <button type="button" :class="{ active: requestFilter === 'all' }" @click="requestFilter = 'all'">Todas</button>
+            </div>
+          </div>
+
+          <div v-if="filteredRequests.length === 0" class="empty-state">
+            Nenhuma solicitação encontrada neste filtro.
+          </div>
+
+          <div v-else class="cards-stack">
+            <article v-for="req in filteredRequests" :key="req.id" class="row-card">
+              <div class="row-top">
+                <div>
+                  <div class="tags-inline">
+                    <span class="code-tag">{{ req.protocol_code }}</span>
+                    <span class="time-tag"><Clock :size="11" /> {{ formatDateTime(req.created_at) }}</span>
+                  </div>
+                  <h3>{{ req.barbershop_name }}</h3>
+                  <p class="row-sub">
+                    Dono: <strong>{{ req.owner_name }}</strong> · {{ req.email }} · {{ req.phone }}
+                  </p>
+                  <p class="row-sub">Endereço: {{ req.address }}</p>
+                </div>
+                <span class="status-pill" :class="req.status">{{ req.status }}</span>
               </div>
-              <span class="status-pill" :class="req.status">{{ req.status }}</span>
+
+              <div v-if="parseRequestedBarbers(req.requested_barbers).length > 0" class="barber-chips">
+                <span class="chips-label">Barbeiros informados ({{ parseRequestedBarbers(req.requested_barbers).length }}):</span>
+                <span
+                  v-for="(b, idx) in parseRequestedBarbers(req.requested_barbers)"
+                  :key="idx"
+                  class="chip"
+                >
+                  {{ b.name }}{{ b.contact ? ` · ${b.contact}` : '' }}
+                </span>
+              </div>
+
+              <!-- Anotação interna do Master -->
+              <div class="note-row">
+                <input
+                  v-model="requestNotesDraft[req.id]"
+                  type="text"
+                  placeholder="Anotação privada sua (ex.: Combinei início na segunda, aguardando comprovante...)"
+                />
+                <button
+                  type="button"
+                  class="act-btn"
+                  :disabled="savingNoteId === req.id"
+                  @click="saveRequestNote(req)"
+                >
+                  <Save :size="13" />
+                  <span>{{ savingNoteId === req.id ? 'Salvando...' : 'Salvar nota' }}</span>
+                </button>
+              </div>
+
+              <div class="row-actions">
+                <button type="button" class="act-btn gold" @click="prefillFromRequest(req)">
+                  <UserPlus :size="14" />
+                  <span>
+                    {{
+                      parseRequestedBarbers(req.requested_barbers).length > 0
+                        ? 'Aprovar e Criar Acessos (+ Barbeiros)'
+                        : 'Aprovar e Criar Acesso'
+                    }}
+                  </span>
+                </button>
+                <a
+                  :href="waDirectUrl(req.phone, `Olá ${req.owner_name}, recebemos sua solicitação ${req.protocol_code} para a ${req.barbershop_name}!`)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="act-btn"
+                >
+                  <MessageCircle :size="14" />
+                  <span>WhatsApp</span>
+                </a>
+                <button
+                  v-if="req.status !== 'approved'"
+                  type="button"
+                  class="act-btn ok"
+                  @click="setRequestStatus(req, 'approved')"
+                >
+                  <CheckCircle2 :size="14" />
+                  <span>Só Marcar Aprovada</span>
+                </button>
+                <button
+                  v-if="req.status !== 'rejected'"
+                  type="button"
+                  class="act-btn danger"
+                  @click="setRequestStatus(req, 'rejected')"
+                >
+                  <ShieldBan :size="14" />
+                  <span>Rejeitar</span>
+                </button>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- ABA 2: BARBEARIAS -->
+        <section v-else-if="activeTab === 'shops'" class="panel-box">
+          <div class="toolbar">
+            <div class="search-wrap">
+              <Search :size="15" />
+              <input v-model="shopSearch" type="text" placeholder="Buscar barbearia, cidade, dono ou BRB-..." />
+            </div>
+            <div class="toolbar-right">
+              <select v-model="shopCityFilter" class="select-input">
+                <option value="all">Todas as cidades</option>
+                <option v-for="c in uniqueCities" :key="c" :value="c">{{ c }}</option>
+              </select>
+              <select v-model="shopStatusFilter" class="select-input">
+                <option value="all">Todos os status</option>
+                <option value="active">Ativas</option>
+                <option value="pending">Pendentes</option>
+                <option value="blocked_temp">Bloqueio Temporário</option>
+                <option value="blocked_permanent">Bloqueio Definitivo</option>
+              </select>
+              <button type="button" class="pill-primary sm" @click="showAddShopForm = !showAddShopForm">
+                <Plus :size="15" />
+                <span>Nova Unidade</span>
+              </button>
+            </div>
+          </div>
+
+          <form v-if="showAddShopForm" class="inline-form" @submit.prevent="handleCreateExtraShop">
+            <h4>Cadastrar nova unidade para um dono existente</h4>
+            <div class="inline-grid">
+              <select v-model="newShopForm.owner_id" required>
+                <option value="" disabled>Selecione o dono...</option>
+                <option v-for="o in ownersList" :key="o.id" :value="o.id">
+                  {{ o.full_name }} ({{ o.identification_code }})
+                </option>
+              </select>
+              <input v-model="newShopForm.name" type="text" required placeholder="Nome da barbearia" @input="newShopForm.slug = slugify(newShopForm.name)" />
+              <input v-model="newShopForm.slug" type="text" required placeholder="slug-url (ex.: barbearia-centro)" />
+              <input v-model="newShopForm.city" type="text" required placeholder="Cidade / Estado" />
+              <input v-model="newShopForm.address" type="text" required placeholder="Endereço completo" />
+              <input v-model="newShopForm.phone_whatsapp" type="text" required placeholder="WhatsApp da unidade" />
+            </div>
+            <div class="row-actions">
+              <button type="submit" class="pill-primary sm" :disabled="savingShop">Salvar unidade</button>
+              <button type="button" class="act-btn" @click="showAddShopForm = false">Cancelar</button>
+            </div>
+          </form>
+
+          <div v-if="filteredShops.length === 0" class="empty-state">
+            Nenhuma barbearia encontrada. Crie o primeiro acesso em "Novo Acesso" ou aprove uma solicitação.
+          </div>
+
+          <div v-else class="cards-stack">
+            <article v-for="shop in filteredShops" :key="shop.id" class="row-card">
+              <div class="row-top">
+                <div>
+                  <div class="tags-inline">
+                    <span class="code-tag">{{ shop.identification_code }}</span>
+                    <span class="time-tag">Desde {{ formatDateShort(shop.created_at) }}</span>
+                  </div>
+                  <h3>{{ shop.name }}</h3>
+                  <p class="row-sub">
+                    Dono: <strong>{{ ownerNameById(shop.owner_id) }}</strong> · {{ shop.city }} · {{ shop.address }}
+                  </p>
+                  <p class="row-sub">
+                    Página do cliente: <code>/b/{{ shop.slug }}</code> · WhatsApp: {{ shop.phone_whatsapp }}
+                  </p>
+                  <p v-if="shop.block_reason" class="reason-note">Motivo: {{ shop.block_reason }}</p>
+                </div>
+                <span class="status-pill" :class="shop.access_status">{{ statusLabel(shop.access_status) }}</span>
+              </div>
+
+              <!-- Métricas rápidas da unidade -->
+              <div class="shop-metrics-strip">
+                <span><Users :size="12" /> {{ shopStats(shop.id).team }} barbeiro(s)</span>
+                <span><Store :size="12" /> {{ shopStats(shop.id).cli }} cliente(s)</span>
+                <span><CalendarCheck :size="12" /> {{ shopStats(shop.id).appts }} agendamento(s)</span>
+                <span class="money-tag"><Wallet :size="12" /> {{ formatMoney(shopStats(shop.id).income) }}</span>
+              </div>
+
+              <div class="row-actions">
+                <button type="button" class="act-btn gold" @click="inspectedShopId = shop.id">
+                  <Eye :size="14" />
+                  <span>Raio-X Completo</span>
+                </button>
+                <button type="button" class="act-btn" @click="copyShopLink(shop.slug)">
+                  <Copy :size="14" />
+                  <span>{{ copiedSlug === shop.slug ? 'Link copiado!' : 'Copiar /b/' + shop.slug }}</span>
+                </button>
+                <button
+                  v-if="shop.access_status !== 'active'"
+                  type="button"
+                  class="act-btn ok"
+                  @click="updateShopStatus(shop, 'active')"
+                >
+                  <CheckCircle2 :size="14" />
+                  <span>Ativar</span>
+                </button>
+                <button
+                  v-if="shop.access_status !== 'blocked_temp'"
+                  type="button"
+                  class="act-btn warn"
+                  @click="updateShopStatus(shop, 'blocked_temp')"
+                >
+                  <PauseCircle :size="14" />
+                  <span>Bloqueio Temp.</span>
+                </button>
+                <button
+                  v-if="shop.access_status !== 'blocked_permanent'"
+                  type="button"
+                  class="act-btn danger"
+                  @click="updateShopStatus(shop, 'blocked_permanent')"
+                >
+                  <ShieldBan :size="14" />
+                  <span>Bloqueio Def.</span>
+                </button>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- ABA 3: DONOS & BARBEIROS -->
+        <section v-else-if="activeTab === 'users'" class="panel-box">
+          <div class="toolbar">
+            <div class="search-wrap">
+              <Search :size="15" />
+              <input v-model="userSearch" type="text" placeholder="Buscar por nome, e-mail, telefone ou USR-..." />
+            </div>
+            <div class="toolbar-right">
+              <select v-model="userShopFilter" class="select-input">
+                <option value="all">Todas as barbearias</option>
+                <option v-for="s in shops" :key="s.id" :value="s.id">{{ s.name }}</option>
+              </select>
+              <select v-model="userRoleFilter" class="select-input">
+                <option value="all">Donos e Barbeiros</option>
+                <option value="owner">Somente Donos</option>
+                <option value="barber">Somente Barbeiros</option>
+              </select>
+              <select v-model="userStatusFilter" class="select-input">
+                <option value="all">Todos os status</option>
+                <option value="active">Ativos</option>
+                <option value="pending">Pendentes</option>
+                <option value="blocked_temp">Bloqueio Temp.</option>
+                <option value="blocked_permanent">Bloqueio Def.</option>
+              </select>
+            </div>
+          </div>
+
+          <div v-if="filteredUsers.length === 0" class="empty-state">
+            Nenhum dono ou barbeiro encontrado neste filtro.
+          </div>
+
+          <div v-else class="cards-stack">
+            <article v-for="u in filteredUsers" :key="u.id" class="row-card">
+              <div class="row-top">
+                <div class="user-head">
+                  <span class="avatar-circle" :class="u.role">{{ initialsOf(u.full_name) }}</span>
+                  <div>
+                    <div class="tags-inline">
+                      <span class="code-tag">{{ u.identification_code }}</span>
+                      <span class="role-badge" :class="u.role">{{ u.role === 'owner' ? 'Dono' : 'Barbeiro' }}</span>
+                      <span class="time-tag">Desde {{ formatDateShort(u.created_at) }}</span>
+                    </div>
+                    <h3>{{ u.full_name }}</h3>
+                    <p class="row-sub">{{ u.email }}{{ u.phone ? ` · ${u.phone}` : '' }}</p>
+
+                    <p v-if="u.role === 'owner'" class="row-sub">
+                      Unidades ({{ shopsForOwner(u.id).length }}):
+                      <strong>
+                        {{ shopsForOwner(u.id).map((s) => `${s.name} (${s.city})`).join(', ') || 'Nenhuma vinculada' }}
+                      </strong>
+                    </p>
+                    <template v-else>
+                      <p v-for="link in linksForBarber(u.id)" :key="link.id" class="row-sub">
+                        Barbearia: <strong>{{ shopById(link.barbershop_id)?.name || 'Unidade' }}</strong>
+                        <template v-if="link.specialty"> · {{ link.specialty }}</template>
+                        · Escala: {{ formatWorkDays(link.work_days) }} ({{ link.work_start.slice(0, 5) }}–{{ link.work_end.slice(0, 5) }})
+                      </p>
+                      <p v-if="linksForBarber(u.id).length === 0" class="row-sub">Barbearia vinculada: <strong>Sem vínculo</strong></p>
+                    </template>
+
+                    <p class="row-sub">Agendamentos registrados: <strong>{{ appointmentsCountForUser(u) }}</strong></p>
+                    <p v-if="u.block_reason" class="reason-note">Motivo: {{ u.block_reason }}</p>
+                  </div>
+                </div>
+                <span class="status-pill" :class="u.access_status">{{ statusLabel(u.access_status) }}</span>
+              </div>
+
+              <div class="row-actions">
+                <button type="button" class="act-btn gold" @click="openResetPasswordModal(u)">
+                  <KeyRound :size="14" />
+                  <span>Trocar Senha</span>
+                </button>
+                <a
+                  v-if="u.phone"
+                  :href="waDirectUrl(u.phone)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="act-btn"
+                >
+                  <MessageCircle :size="14" />
+                  <span>WhatsApp</span>
+                </a>
+                <button
+                  v-if="u.access_status !== 'active'"
+                  type="button"
+                  class="act-btn ok"
+                  @click="updateUserStatus(u, 'active')"
+                >
+                  <CheckCircle2 :size="14" />
+                  <span>Liberar Acesso</span>
+                </button>
+                <button
+                  v-if="u.access_status !== 'blocked_temp'"
+                  type="button"
+                  class="act-btn warn"
+                  @click="updateUserStatus(u, 'blocked_temp')"
+                >
+                  <PauseCircle :size="14" />
+                  <span>Bloqueio Temp.</span>
+                </button>
+                <button
+                  v-if="u.access_status !== 'blocked_permanent'"
+                  type="button"
+                  class="act-btn danger"
+                  @click="updateUserStatus(u, 'blocked_permanent')"
+                >
+                  <ShieldBan :size="14" />
+                  <span>Bloqueio Def.</span>
+                </button>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- ABA 4: CRIAR NOVO ACESSO -->
+        <section v-else class="panel-box">
+          <p v-if="activeRequestProtocol" class="approval-banner">
+            Aprovando solicitação <strong>{{ activeRequestProtocol }}</strong> — revise os dados do dono, da barbearia e dos barbeiros abaixo e clique em criar.
+          </p>
+
+          <!-- Cartão de resumo com credenciais geradas pronto para enviar -->
+          <div v-if="createdSummary" class="credentials-card">
+            <div class="cred-head">
+              <div>
+                <span class="code-tag">ACESSOS CRIADOS E LIBERADOS</span>
+                <h3>
+                  {{
+                    createdSummary.barbershop
+                      ? createdSummary.barbershop.name
+                      : createdSummary.mainCredential.full_name
+                  }}
+                </h3>
+              </div>
+              <button type="button" class="close-mini" aria-label="Fechar resumo" @click="createdSummary = null">
+                <X :size="15" />
+              </button>
             </div>
 
-            <div v-if="parseRequestedBarbers(req.requested_barbers).length > 0" class="barber-chips">
-              <span class="chips-label">Barbeiros informados ({{ parseRequestedBarbers(req.requested_barbers).length }}):</span>
-              <span
-                v-for="(b, idx) in parseRequestedBarbers(req.requested_barbers)"
-                :key="idx"
-                class="chip"
-              >
-                {{ b.name }}{{ b.contact ? ` · ${b.contact}` : '' }}
-              </span>
+            <div class="cred-list">
+              <div class="cred-item">
+                <span class="role-badge" :class="createdSummary.mainCredential.role">
+                  {{ createdSummary.mainCredential.role === 'owner' ? 'Dono' : 'Barbeiro' }}
+                </span>
+                <div class="cred-info">
+                  <strong>{{ createdSummary.mainCredential.full_name }}</strong>
+                  <span>E-mail: <code>{{ createdSummary.mainCredential.email }}</code></span>
+                  <span>Senha: <code class="pass-highlight">{{ createdSummary.mainCredential.password }}</code></span>
+                </div>
+              </div>
+
+              <div v-for="b in createdSummary.createdBarbers" :key="b.email" class="cred-item">
+                <span class="role-badge barber">Barbeiro</span>
+                <div class="cred-info">
+                  <strong>{{ b.full_name }}</strong>
+                  <span>E-mail: <code>{{ b.email }}</code></span>
+                  <span>Senha: <code class="pass-highlight">{{ b.password }}</code></span>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="createdSummary.failedBarbers.length > 0" class="msg-err">
+              <strong>Alguns barbeiros não puderam ser criados:</strong>
+              <ul class="fail-list">
+                <li v-for="f in createdSummary.failedBarbers" :key="f.email">
+                  {{ f.full_name }} ({{ f.email }}): {{ f.reason }}
+                </li>
+              </ul>
             </div>
 
             <div class="row-actions">
-              <button type="button" class="act-btn gold" @click="prefillFromRequest(req)">
-                <UserPlus :size="14" />
+              <button type="button" class="pill-primary sm" @click="copyCredentialsMessage">
+                <Check v-if="copiedCredentials" :size="14" />
+                <Copy v-else :size="14" />
+                <span>{{ copiedCredentials ? 'Mensagem copiada!' : 'Copiar mensagem com senhas' }}</span>
+              </button>
+              <a
+                :href="
+                  mailtoUrl(
+                    createdSummary.mainCredential.email,
+                    `Seu acesso ao Agenda do Barbeiro — ${createdSummary.barbershop?.name || createdSummary.mainCredential.full_name}`,
+                    credentialsDeliveryText,
+                  )
+                "
+                class="act-btn gold"
+              >
+                <Mail :size="14" />
+                <span>Enviar por E-mail</span>
+              </a>
+              <a
+                v-if="createdSummary.mainCredential.phone || createdSummary.barbershop?.phone_whatsapp"
+                :href="
+                  waDirectUrl(
+                    createdSummary.barbershop?.phone_whatsapp || createdSummary.mainCredential.phone || '',
+                    credentialsDeliveryText,
+                  )
+                "
+                target="_blank"
+                rel="noopener noreferrer"
+                class="act-btn ok"
+              >
+                <MessageCircle :size="14" />
+                <span>Enviar no WhatsApp</span>
+              </a>
+            </div>
+          </div>
+
+          <form class="create-form" @submit.prevent="handleCreateAccount">
+            <div class="role-toggle">
+              <button type="button" :class="{ active: accountForm.role === 'owner' }" @click="switchCreateRole('owner')">
+                Novo Dono + Barbearia
+              </button>
+              <button type="button" :class="{ active: accountForm.role === 'barber' }" @click="switchCreateRole('barber')">
+                Novo Barbeiro (avulso)
+              </button>
+            </div>
+
+            <div class="inline-grid">
+              <label class="field">
+                <span>Nome completo *</span>
+                <input v-model="accountForm.full_name" type="text" required placeholder="Ex.: Roberto Alves" />
+              </label>
+              <label class="field">
+                <span>Telefone / WhatsApp</span>
+                <input v-model="accountForm.phone" type="tel" placeholder="(19) 99999-9999" />
+              </label>
+              <label class="field">
+                <span>E-mail de login *</span>
+                <input v-model="accountForm.email" type="email" required placeholder="dono@barbearia.com" />
+              </label>
+              <label class="field">
+                <span>Senha gerada pelo sistema *</span>
+                <div class="pass-gen-row">
+                  <input v-model="accountForm.password" type="text" minlength="6" required placeholder="BRB-0000-AA" />
+                  <button type="button" class="gen-btn" title="Gerar nova senha" @click="regenerateMainPassword">
+                    <Dices :size="15" />
+                    <span>Gerar</span>
+                  </button>
+                </div>
+              </label>
+            </div>
+
+            <template v-if="accountForm.role === 'owner'">
+              <div class="sub-block">
+                <h4>Dados da barbearia deste dono</h4>
+                <div class="inline-grid">
+                  <label class="field">
+                    <span>Nome da barbearia *</span>
+                    <input
+                      v-model="accountForm.shop_name"
+                      type="text"
+                      required
+                      placeholder="Ex.: Barbearia Imperial"
+                      @input="accountForm.shop_slug = slugify(accountForm.shop_name)"
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Slug do link (/b/...) *</span>
+                    <input v-model="accountForm.shop_slug" type="text" required placeholder="barbearia-imperial" />
+                  </label>
+                  <label class="field">
+                    <span>Cidade / Estado *</span>
+                    <input v-model="accountForm.shop_city" type="text" required placeholder="Campinas/SP" />
+                  </label>
+                  <label class="field">
+                    <span>WhatsApp da barbearia *</span>
+                    <input v-model="accountForm.shop_whatsapp" type="text" required placeholder="(19) 99999-9999" />
+                  </label>
+                  <label class="field full">
+                    <span>Endereço completo *</span>
+                    <input v-model="accountForm.shop_address" type="text" required placeholder="Av. Brasil, 450 - Centro" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="sub-block">
+                <div class="sub-block-head">
+                  <div>
+                    <h4>Barbeiros desta barbearia ({{ accountForm.barbers.filter((b) => b.include).length }})</h4>
+                    <p class="sub-hint">
+                      Todos os barbeiros marcados serão criados e vinculados automaticamente a esta barbearia com senha própria.
+                    </p>
+                  </div>
+                  <button type="button" class="act-btn gold" @click="addDraftBarber">
+                    <Plus :size="14" />
+                    <span>Adicionar barbeiro</span>
+                  </button>
+                </div>
+
+                <div v-if="accountForm.barbers.length === 0" class="empty-mini">
+                  Nenhum barbeiro listado. Clique em "Adicionar barbeiro" se quiser criar a equipe já agora.
+                </div>
+
+                <div v-else class="batch-barbers">
+                  <div
+                    v-for="(barber, idx) in accountForm.barbers"
+                    :key="barber.id"
+                    class="batch-barber-card"
+                    :class="{ muted: !barber.include }"
+                  >
+                    <div class="batch-barber-top">
+                      <label class="check-label">
+                        <input v-model="barber.include" type="checkbox" />
+                        <span>Barbeiro #{{ idx + 1 }} — criar acesso junto</span>
+                      </label>
+                      <button
+                        type="button"
+                        class="remove-mini"
+                        aria-label="Remover barbeiro"
+                        @click="removeDraftBarber(barber.id)"
+                      >
+                        <Trash2 :size="14" />
+                      </button>
+                    </div>
+
+                    <div class="inline-grid">
+                      <label class="field">
+                        <span>Nome do barbeiro *</span>
+                        <input v-model="barber.full_name" type="text" :disabled="!barber.include" placeholder="Ex.: Lucas Mendes" />
+                      </label>
+                      <label class="field">
+                        <span>E-mail de login do barbeiro *</span>
+                        <input v-model="barber.email" type="email" :disabled="!barber.include" placeholder="Informe o e-mail de acesso" />
+                      </label>
+                      <label class="field">
+                        <span>Telefone / WhatsApp</span>
+                        <input v-model="barber.phone" type="tel" :disabled="!barber.include" placeholder="(19) 99999-9999" />
+                      </label>
+                      <label class="field">
+                        <span>Senha gerada pelo sistema *</span>
+                        <div class="pass-gen-row">
+                          <input v-model="barber.password" type="text" minlength="6" :disabled="!barber.include" />
+                          <button
+                            type="button"
+                            class="gen-btn"
+                            :disabled="!barber.include"
+                            title="Gerar nova senha"
+                            @click="regenerateBarberPassword(barber)"
+                          >
+                            <Dices :size="15" />
+                          </button>
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <div v-else class="sub-block">
+              <h4>Barbearia onde este barbeiro trabalha</h4>
+              <div class="inline-grid">
+                <label class="field">
+                  <span>Selecione a barbearia *</span>
+                  <select v-model="accountForm.barbershop_id" required>
+                    <option value="" disabled>Escolha a unidade...</option>
+                    <option v-for="s in shops" :key="s.id" :value="s.id">
+                      {{ s.name }} — {{ s.city }} ({{ s.identification_code }})
+                    </option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Especialidade (opcional)</span>
+                  <input v-model="accountForm.specialty" type="text" placeholder="Ex.: Degradê e Navalha" />
+                </label>
+              </div>
+            </div>
+
+            <p v-if="createError" class="msg-err">{{ createError }}</p>
+
+            <div>
+              <button type="submit" class="pill-primary" :disabled="creatingAccount">
+                <Loader2 v-if="creatingAccount" :size="16" class="spin" />
                 <span>
                   {{
-                    parseRequestedBarbers(req.requested_barbers).length > 0
-                      ? 'Aprovar e Criar Acessos (+ Barbeiros)'
-                      : 'Aprovar e Criar Acesso'
+                    creatingAccount
+                      ? 'Criando acessos...'
+                      : accountForm.role === 'owner' && accountForm.barbers.some((b) => b.include)
+                        ? 'Criar e Liberar Dono + Barbeiros'
+                        : 'Criar e Liberar Acesso'
                   }}
                 </span>
               </button>
-              <a
-                :href="waDirectUrl(req.phone, `Olá ${req.owner_name}, recebemos sua solicitação ${req.protocol_code} para a ${req.barbershop_name}!`)"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="act-btn"
-              >
-                <MessageCircle :size="14" />
-                <span>WhatsApp</span>
-              </a>
-              <button
-                v-if="req.status !== 'approved'"
-                type="button"
-                class="act-btn ok"
-                @click="setRequestStatus(req, 'approved')"
-              >
-                <CheckCircle2 :size="14" />
-                <span>Só Marcar Aprovada</span>
-              </button>
-              <button
-                v-if="req.status !== 'rejected'"
-                type="button"
-                class="act-btn danger"
-                @click="setRequestStatus(req, 'rejected')"
-              >
-                <ShieldBan :size="14" />
-                <span>Rejeitar</span>
-              </button>
             </div>
-          </article>
-        </div>
-      </section>
+          </form>
+        </section>
+      </main>
+    </div>
 
-      <!-- ABA 2: BARBEARIAS -->
-      <section v-else-if="activeTab === 'shops'" class="panel-box">
-        <div class="toolbar">
-          <div class="search-wrap">
-            <Search :size="15" />
-            <input v-model="shopSearch" type="text" placeholder="Buscar barbearia, cidade, dono ou BRB-..." />
-          </div>
-          <div class="toolbar-right">
-            <select v-model="shopStatusFilter" class="select-input">
-              <option value="all">Todos os status</option>
-              <option value="active">Ativas</option>
-              <option value="pending">Pendentes</option>
-              <option value="blocked_temp">Bloqueio Temporário</option>
-              <option value="blocked_permanent">Bloqueio Definitivo</option>
-            </select>
-            <button type="button" class="pill-primary sm" @click="showAddShopForm = !showAddShopForm">
-              <Plus :size="15" />
-              <span>Nova Unidade</span>
-            </button>
-          </div>
-        </div>
-
-        <form v-if="showAddShopForm" class="inline-form" @submit.prevent="handleCreateExtraShop">
-          <h4>Cadastrar nova unidade para um dono existente</h4>
-          <div class="inline-grid">
-            <select v-model="newShopForm.owner_id" required>
-              <option value="" disabled>Selecione o dono...</option>
-              <option v-for="o in ownersList" :key="o.id" :value="o.id">
-                {{ o.full_name }} ({{ o.identification_code }})
-              </option>
-            </select>
-            <input v-model="newShopForm.name" type="text" required placeholder="Nome da barbearia" @input="newShopForm.slug = slugify(newShopForm.name)" />
-            <input v-model="newShopForm.slug" type="text" required placeholder="slug-url (ex.: barbearia-centro)" />
-            <input v-model="newShopForm.city" type="text" required placeholder="Cidade / Estado" />
-            <input v-model="newShopForm.address" type="text" required placeholder="Endereço completo" />
-            <input v-model="newShopForm.phone_whatsapp" type="text" required placeholder="WhatsApp da unidade" />
-          </div>
-          <div class="row-actions">
-            <button type="submit" class="pill-primary sm" :disabled="savingShop">Salvar unidade</button>
-            <button type="button" class="act-btn" @click="showAddShopForm = false">Cancelar</button>
-          </div>
-        </form>
-
-        <div v-if="filteredShops.length === 0" class="empty-state">
-          Nenhuma barbearia cadastrada ainda. Crie o primeiro acesso na aba "Novo Acesso".
-        </div>
-
-        <div v-else class="cards-stack">
-          <article v-for="shop in filteredShops" :key="shop.id" class="row-card">
-            <div class="row-top">
-              <div>
-                <span class="code-tag">{{ shop.identification_code }}</span>
-                <h3>{{ shop.name }}</h3>
-                <p class="row-sub">
-                  Dono: <strong>{{ ownerNameById(shop.owner_id) }}</strong> · {{ shop.city }} · {{ shop.address }}
-                </p>
-                <p class="row-sub">
-                  Link do cliente: <code>/b/{{ shop.slug }}</code> · WhatsApp: {{ shop.phone_whatsapp }}
-                </p>
-                <p v-if="shop.block_reason" class="reason-note">Motivo: {{ shop.block_reason }}</p>
-              </div>
-              <span class="status-pill" :class="shop.access_status">{{ statusLabel(shop.access_status) }}</span>
-            </div>
-
-            <div class="row-actions">
-              <button type="button" class="act-btn" @click="copyShopLink(shop.slug)">
-                <Copy :size="14" />
-                <span>{{ copiedSlug === shop.slug ? 'Link copiado!' : 'Copiar link /b/' + shop.slug }}</span>
-              </button>
-              <button
-                v-if="shop.access_status !== 'active'"
-                type="button"
-                class="act-btn ok"
-                @click="updateShopStatus(shop, 'active')"
-              >
-                <CheckCircle2 :size="14" />
-                <span>Ativar</span>
-              </button>
-              <button
-                v-if="shop.access_status !== 'blocked_temp'"
-                type="button"
-                class="act-btn warn"
-                @click="updateShopStatus(shop, 'blocked_temp')"
-              >
-                <PauseCircle :size="14" />
-                <span>Bloqueio Temporário</span>
-              </button>
-              <button
-                v-if="shop.access_status !== 'blocked_permanent'"
-                type="button"
-                class="act-btn danger"
-                @click="updateShopStatus(shop, 'blocked_permanent')"
-              >
-                <ShieldBan :size="14" />
-                <span>Bloqueio Definitivo</span>
-              </button>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <!-- ABA 3: DONOS & BARBEIROS -->
-      <section v-else-if="activeTab === 'users'" class="panel-box">
-        <div class="toolbar">
-          <div class="search-wrap">
-            <Search :size="15" />
-            <input v-model="userSearch" type="text" placeholder="Buscar por nome, e-mail ou USR-..." />
-          </div>
-          <div class="toolbar-right">
-            <select v-model="userRoleFilter" class="select-input">
-              <option value="all">Donos e Barbeiros</option>
-              <option value="owner">Somente Donos</option>
-              <option value="barber">Somente Barbeiros</option>
-            </select>
-            <select v-model="userStatusFilter" class="select-input">
-              <option value="all">Todos os status</option>
-              <option value="active">Ativos</option>
-              <option value="pending">Pendentes</option>
-              <option value="blocked_temp">Bloqueio Temporário</option>
-              <option value="blocked_permanent">Bloqueio Definitivo</option>
-            </select>
-          </div>
-        </div>
-
-        <div v-if="filteredUsers.length === 0" class="empty-state">
-          Nenhum dono ou barbeiro cadastrado ainda.
-        </div>
-
-        <div v-else class="cards-stack">
-          <article v-for="u in filteredUsers" :key="u.id" class="row-card">
-            <div class="row-top">
-              <div>
-                <div class="tags-inline">
-                  <span class="code-tag">{{ u.identification_code }}</span>
-                  <span class="role-badge" :class="u.role">{{ u.role === 'owner' ? 'Dono' : 'Barbeiro' }}</span>
-                </div>
-                <h3>{{ u.full_name }}</h3>
-                <p class="row-sub">{{ u.email }}{{ u.phone ? ` · ${u.phone}` : '' }}</p>
-
-                <p v-if="u.role === 'owner'" class="row-sub">
-                  Unidades:
-                  <strong>
-                    {{ shopsForOwner(u.id).map((s) => `${s.name} (${s.city})`).join(', ') || 'Nenhuma vinculada' }}
-                  </strong>
-                </p>
-                <p v-else class="row-sub">
-                  Barbearia vinculada:
-                  <strong>
-                    {{
-                      linksForBarber(u.id)
-                        .map((l) => shopById(l.barbershop_id)?.name || l.barbershop_id)
-                        .join(', ') || 'Sem vínculo'
-                    }}
-                  </strong>
-                </p>
-
-                <p v-if="u.block_reason" class="reason-note">Motivo: {{ u.block_reason }}</p>
-              </div>
-              <span class="status-pill" :class="u.access_status">{{ statusLabel(u.access_status) }}</span>
-            </div>
-
-            <div class="row-actions">
-              <button type="button" class="act-btn gold" @click="openResetPasswordModal(u)">
-                <KeyRound :size="14" />
-                <span>Trocar Senha</span>
-              </button>
-              <button
-                v-if="u.access_status !== 'active'"
-                type="button"
-                class="act-btn ok"
-                @click="updateUserStatus(u, 'active')"
-              >
-                <CheckCircle2 :size="14" />
-                <span>Liberar Acesso</span>
-              </button>
-              <button
-                v-if="u.access_status !== 'blocked_temp'"
-                type="button"
-                class="act-btn warn"
-                @click="updateUserStatus(u, 'blocked_temp')"
-              >
-                <PauseCircle :size="14" />
-                <span>Bloqueio Temp. (Férias/Pausa)</span>
-              </button>
-              <button
-                v-if="u.access_status !== 'blocked_permanent'"
-                type="button"
-                class="act-btn danger"
-                @click="updateUserStatus(u, 'blocked_permanent')"
-              >
-                <ShieldBan :size="14" />
-                <span>Bloqueio Definitivo</span>
-              </button>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <!-- ABA 4: CRIAR NOVO ACESSO (DONO + BARBEARIA + BARBEIROS OU BARBEIRO AVULSO) -->
-      <section v-else class="panel-box">
-        <div class="toolbar">
-          <div>
-            <h2>Criar Novo Acesso (Senha Gerada pelo Sistema)</h2>
-            <p v-if="activeRequestProtocol" class="sub-hint">
-              Aprovando solicitação <strong>{{ activeRequestProtocol }}</strong> — revise os dados e clique em criar.
-            </p>
-          </div>
-        </div>
-
-        <!-- Cartão de resumo com credenciais geradas pronto para enviar por e-mail / WhatsApp -->
-        <div v-if="createdSummary" class="credentials-card">
-          <div class="cred-head">
-            <div>
-              <span class="code-tag">ACESSOS CRIADOS E LIBERADOS</span>
-              <h3>
-                {{
-                  createdSummary.barbershop
-                    ? createdSummary.barbershop.name
-                    : createdSummary.mainCredential.full_name
-                }}
-              </h3>
-            </div>
-            <button type="button" class="close-mini" aria-label="Fechar resumo" @click="createdSummary = null">
-              <X :size="15" />
-            </button>
-          </div>
-
-          <div class="cred-list">
-            <div class="cred-item">
-              <span class="role-badge" :class="createdSummary.mainCredential.role">
-                {{ createdSummary.mainCredential.role === 'owner' ? 'Dono' : 'Barbeiro' }}
-              </span>
-              <div class="cred-info">
-                <strong>{{ createdSummary.mainCredential.full_name }}</strong>
-                <span>E-mail: <code>{{ createdSummary.mainCredential.email }}</code></span>
-                <span>Senha: <code class="pass-highlight">{{ createdSummary.mainCredential.password }}</code></span>
-              </div>
-            </div>
-
-            <div v-for="b in createdSummary.createdBarbers" :key="b.email" class="cred-item">
-              <span class="role-badge barber">Barbeiro</span>
-              <div class="cred-info">
-                <strong>{{ b.full_name }}</strong>
-                <span>E-mail: <code>{{ b.email }}</code></span>
-                <span>Senha: <code class="pass-highlight">{{ b.password }}</code></span>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="createdSummary.failedBarbers.length > 0" class="msg-err">
-            <strong>Alguns barbeiros não puderam ser criados:</strong>
-            <ul class="fail-list">
-              <li v-for="f in createdSummary.failedBarbers" :key="f.email">
-                {{ f.full_name }} ({{ f.email }}): {{ f.reason }}
-              </li>
-            </ul>
-          </div>
-
-          <div class="row-actions">
-            <button type="button" class="pill-primary sm" @click="copyCredentialsMessage">
-              <Check v-if="copiedCredentials" :size="14" />
-              <Copy v-else :size="14" />
-              <span>{{ copiedCredentials ? 'Mensagem copiada!' : 'Copiar mensagem com senhas' }}</span>
-            </button>
-            <a
-              :href="
-                mailtoUrl(
-                  createdSummary.mainCredential.email,
-                  `Seu acesso ao Agenda do Barbeiro — ${createdSummary.barbershop?.name || createdSummary.mainCredential.full_name}`,
-                  credentialsDeliveryText,
-                )
-              "
-              class="act-btn gold"
-            >
-              <Mail :size="14" />
-              <span>Enviar por E-mail</span>
-            </a>
-            <a
-              v-if="createdSummary.mainCredential.phone || createdSummary.barbershop?.phone_whatsapp"
-              :href="
-                waDirectUrl(
-                  createdSummary.barbershop?.phone_whatsapp || createdSummary.mainCredential.phone || '',
-                  credentialsDeliveryText,
-                )
-              "
-              target="_blank"
-              rel="noopener noreferrer"
-              class="act-btn ok"
-            >
-              <MessageCircle :size="14" />
-              <span>Enviar no WhatsApp</span>
-            </a>
-          </div>
-        </div>
-
-        <form class="create-form" @submit.prevent="handleCreateAccount">
-          <div class="role-toggle">
-            <button type="button" :class="{ active: accountForm.role === 'owner' }" @click="switchCreateRole('owner')">
-              Novo Dono + Barbearia
-            </button>
-            <button type="button" :class="{ active: accountForm.role === 'barber' }" @click="switchCreateRole('barber')">
-              Novo Barbeiro (avulso)
-            </button>
-          </div>
-
-          <div class="inline-grid">
-            <label class="field">
-              <span>Nome completo *</span>
-              <input v-model="accountForm.full_name" type="text" required placeholder="Ex.: Roberto Alves" />
-            </label>
-            <label class="field">
-              <span>Telefone / WhatsApp</span>
-              <input v-model="accountForm.phone" type="tel" placeholder="(19) 99999-9999" />
-            </label>
-            <label class="field">
-              <span>E-mail de login *</span>
-              <input v-model="accountForm.email" type="email" required placeholder="dono@barbearia.com" />
-            </label>
-            <label class="field">
-              <span>Senha gerada pelo sistema *</span>
-              <div class="pass-gen-row">
-                <input v-model="accountForm.password" type="text" minlength="6" required placeholder="BRB-0000-AA" />
-                <button type="button" class="gen-btn" title="Gerar nova senha" @click="regenerateMainPassword">
-                  <Dices :size="15" />
-                  <span>Gerar</span>
-                </button>
-              </div>
-            </label>
-          </div>
-
-          <!-- Campos da Barbearia + Barbeiros da equipe se for Dono -->
-          <template v-if="accountForm.role === 'owner'">
-            <div class="sub-block">
-              <h4>Dados da barbearia deste dono</h4>
-              <div class="inline-grid">
-                <label class="field">
-                  <span>Nome da barbearia *</span>
-                  <input
-                    v-model="accountForm.shop_name"
-                    type="text"
-                    required
-                    placeholder="Ex.: Barbearia Imperial"
-                    @input="accountForm.shop_slug = slugify(accountForm.shop_name)"
-                  />
-                </label>
-                <label class="field">
-                  <span>Slug do link (/b/...) *</span>
-                  <input v-model="accountForm.shop_slug" type="text" required placeholder="barbearia-imperial" />
-                </label>
-                <label class="field">
-                  <span>Cidade / Estado *</span>
-                  <input v-model="accountForm.shop_city" type="text" required placeholder="Campinas/SP" />
-                </label>
-                <label class="field">
-                  <span>WhatsApp da barbearia *</span>
-                  <input v-model="accountForm.shop_whatsapp" type="text" required placeholder="(19) 99999-9999" />
-                </label>
-                <label class="field full">
-                  <span>Endereço completo *</span>
-                  <input v-model="accountForm.shop_address" type="text" required placeholder="Av. Brasil, 450 - Centro" />
-                </label>
-              </div>
-            </div>
-
-            <!-- Lista de barbeiros para aprovar e criar junto com a barbearia -->
-            <div class="sub-block">
-              <div class="sub-block-head">
-                <div>
-                  <h4>Barbeiros desta barbearia ({{ accountForm.barbers.filter((b) => b.include).length }})</h4>
-                  <p class="sub-hint">
-                    Todos os barbeiros marcados serão criados e vinculados automaticamente a esta barbearia com senha própria.
-                  </p>
-                </div>
-                <button type="button" class="act-btn gold" @click="addDraftBarber">
-                  <Plus :size="14" />
-                  <span>Adicionar barbeiro</span>
-                </button>
-              </div>
-
-              <div v-if="accountForm.barbers.length === 0" class="empty-mini">
-                Nenhum barbeiro listado. Clique em "Adicionar barbeiro" se quiser criar a equipe já agora.
-              </div>
-
-              <div v-else class="batch-barbers">
-                <div
-                  v-for="(barber, idx) in accountForm.barbers"
-                  :key="barber.id"
-                  class="batch-barber-card"
-                  :class="{ muted: !barber.include }"
-                >
-                  <div class="batch-barber-top">
-                    <label class="check-label">
-                      <input v-model="barber.include" type="checkbox" />
-                      <span>Barbeiro #{{ idx + 1 }} — criar acesso junto</span>
-                    </label>
-                    <button
-                      type="button"
-                      class="remove-mini"
-                      aria-label="Remover barbeiro"
-                      @click="removeDraftBarber(barber.id)"
-                    >
-                      <Trash2 :size="14" />
-                    </button>
-                  </div>
-
-                  <div class="inline-grid">
-                    <label class="field">
-                      <span>Nome do barbeiro *</span>
-                      <input
-                        v-model="barber.full_name"
-                        type="text"
-                        :disabled="!barber.include"
-                        placeholder="Ex.: Lucas Mendes"
-                      />
-                    </label>
-                    <label class="field">
-                      <span>E-mail de login do barbeiro *</span>
-                      <input
-                        v-model="barber.email"
-                        type="email"
-                        :disabled="!barber.include"
-                        placeholder="Informe o e-mail de acesso"
-                      />
-                    </label>
-                    <label class="field">
-                      <span>Telefone / WhatsApp</span>
-                      <input
-                        v-model="barber.phone"
-                        type="tel"
-                        :disabled="!barber.include"
-                        placeholder="(19) 99999-9999"
-                      />
-                    </label>
-                    <label class="field">
-                      <span>Senha gerada pelo sistema *</span>
-                      <div class="pass-gen-row">
-                        <input
-                          v-model="barber.password"
-                          type="text"
-                          minlength="6"
-                          :disabled="!barber.include"
-                        />
-                        <button
-                          type="button"
-                          class="gen-btn"
-                          :disabled="!barber.include"
-                          title="Gerar nova senha"
-                          @click="regenerateBarberPassword(barber)"
-                        >
-                          <Dices :size="15" />
-                        </button>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </template>
-
-          <!-- Campos de vínculo se for Barbeiro avulso -->
-          <div v-else class="sub-block">
-            <h4>Barbearia onde este barbeiro trabalha</h4>
-            <div class="inline-grid">
-              <label class="field">
-                <span>Selecione a barbearia *</span>
-                <select v-model="accountForm.barbershop_id" required>
-                  <option value="" disabled>Escolha a unidade...</option>
-                  <option v-for="s in shops" :key="s.id" :value="s.id">
-                    {{ s.name }} — {{ s.city }} ({{ s.identification_code }})
-                  </option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Especialidade (opcional)</span>
-                <input v-model="accountForm.specialty" type="text" placeholder="Ex.: Degradê e Navalha" />
-              </label>
-            </div>
-          </div>
-
-          <p v-if="createError" class="msg-err">{{ createError }}</p>
-
-          <div>
-            <button type="submit" class="pill-primary" :disabled="creatingAccount">
-              <Loader2 v-if="creatingAccount" :size="16" class="spin" />
-              <span>
-                {{
-                  creatingAccount
-                    ? 'Criando acessos...'
-                    : accountForm.role === 'owner' && accountForm.barbers.some((b) => b.include)
-                      ? 'Criar e Liberar Dono + Barbeiros'
-                      : 'Criar e Liberar Acesso'
-                }}
-              </span>
-            </button>
-          </div>
-        </form>
-      </section>
-    </main>
+    <!-- RAIO-X COMPLETO DA BARBEARIA -->
+    <ShopInspectorModal
+      :shop="inspectedShop"
+      :owner="inspectedShop ? ownerById(inspectedShop.owner_id) : undefined"
+      :barber-links="barberLinks"
+      :profiles="profiles"
+      :services="services"
+      :clients="clients"
+      :appointments="appointments"
+      :cash-transactions="cashTransactions"
+      @close="inspectedShopId = null"
+      @update-shop-status="updateShopStatus"
+      @reset-user-password="openResetPasswordModal"
+      @update-user-status="updateUserStatus"
+    />
 
     <!-- MODAL DE TROCA DE SENHA PELO MASTER -->
     <Teleport to="body">
@@ -1461,79 +1767,331 @@ function waDirectUrl(phone: string, text: string): string {
 </template>
 
 <style scoped>
-.console-root {
+.console-layout {
   min-height: 100vh;
   background: #000000;
   color: var(--ink);
-}
-
-.console-header {
-  border-bottom: 1px solid var(--line);
-  background: #080808;
-  padding: 1rem 0;
-}
-
-.header-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  flex-direction: column;
 }
 
-.brand-area {
+/* Sidebar Desktop */
+.sidebar {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .console-layout {
+    flex-direction: row;
+  }
+
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    width: 264px;
+    flex-shrink: 0;
+    background: #070707;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 1.4rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+}
+
+.sb-brand {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.72rem;
+  padding: 0 0.35rem;
 }
 
 .brand-logo {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   object-fit: contain;
 }
 
-.brand-area strong {
+.sb-brand strong {
   display: block;
-  font-size: 0.95rem;
+  font-size: 0.96rem;
+  line-height: 1.2;
 }
 
-.brand-area small {
-  font-size: 0.75rem;
+.sb-brand small {
+  font-size: 0.72rem;
   color: var(--gold-light);
 }
 
-.header-actions {
-  display: flex;
-  gap: 0.6rem;
-}
-
-.icon-btn {
+.sb-live {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.5rem 0.9rem;
+  gap: 0.45rem;
+  margin: 0 0.35rem;
+  padding: 0.38rem 0.7rem;
   border-radius: 999px;
-  border: 1px solid var(--line-strong);
+  background: rgba(82, 209, 152, 0.08);
+  border: 1px solid rgba(82, 209, 152, 0.22);
+  font-size: 0.71rem;
+  color: #79e6b4;
+  width: fit-content;
+}
+
+.live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #5ee0a4;
+  box-shadow: 0 0 8px rgba(94, 224, 164, 0.8);
+}
+
+.sb-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  flex: 1;
+}
+
+.sb-nav button {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  padding: 0.72rem 0.85rem;
+  border-radius: 11px;
+  border: 1px solid transparent;
   background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.sb-nav button:hover {
+  background: rgba(255, 255, 255, 0.04);
   color: var(--ink);
+}
+
+.sb-nav button.active {
+  background: rgba(212, 173, 85, 0.12);
+  border-color: rgba(212, 173, 85, 0.38);
+  color: var(--gold-light);
+}
+
+.nav-pill {
+  margin-left: auto;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-muted);
+}
+
+.nav-pill.gold {
+  background: rgba(212, 173, 85, 0.24);
+  color: var(--gold-light);
+}
+
+.sb-footer {
+  padding-top: 1rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.master-me {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0 0.25rem;
+}
+
+.avatar-circle {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: rgba(212, 173, 85, 0.16);
+  border: 1px solid rgba(212, 173, 85, 0.45);
+  color: var(--gold-light);
+  display: grid;
+  place-items: center;
+  font-size: 0.76rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.avatar-circle.barber {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--ink);
+}
+
+.me-meta {
+  min-width: 0;
+}
+
+.me-meta strong {
+  display: block;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.me-meta small {
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+}
+
+.signout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  width: 100%;
+  padding: 0.58rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0c0c0c;
+  color: var(--ink-muted);
   font-family: inherit;
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
 }
 
-.icon-btn.danger:hover {
-  border-color: rgba(226, 114, 114, 0.5);
-  color: #f39a9a;
+.signout-btn:hover {
+  border-color: rgba(243, 149, 149, 0.45);
+  color: #f39595;
 }
 
-.console-main {
-  padding-top: 1.75rem;
-  padding-bottom: 4rem;
+/* Header Mobile */
+.mobile-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 0.9rem 1rem 0.85rem;
+  background: #070707;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+@media (min-width: 1024px) {
+  .mobile-header {
+    display: none;
+  }
+}
+
+.mobile-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.mobile-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: #79e6b4 !important;
+}
+
+.signout-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mobile-tabs {
+  display: flex;
+  gap: 0.45rem;
+  overflow-x: auto;
+  padding-bottom: 0.2rem;
+}
+
+.mobile-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.5rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0c0c0c;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mobile-tabs button.active {
+  border-color: var(--gold);
+  background: rgba(212, 173, 85, 0.14);
+  color: var(--gold-light);
+}
+
+/* Conteúdo Principal */
+.console-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.main-wrap {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: clamp(1.15rem, 3vw, 2rem) clamp(1rem, 3vw, 2rem) 4rem;
   display: flex;
   flex-direction: column;
   gap: 1.35rem;
+}
+
+.page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.page-heading h1 {
+  margin: 0;
+  font-size: clamp(1.25rem, 2.5vw, 1.65rem);
+  font-weight: 800;
+}
+
+.page-heading p {
+  margin: 0.28rem 0 0;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.loading-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  padding: 3rem;
+  border-radius: 16px;
+  background: #0c0c0c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--ink-muted);
+  font-size: 0.88rem;
 }
 
 .toast-bar {
@@ -1548,89 +2106,24 @@ function waDirectUrl(phone: string, text: string): string {
   font-size: 0.85rem;
 }
 
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.8rem;
-}
-
-@media (min-width: 820px) {
-  .stats-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-.stat-card {
-  padding: 1.05rem 1.15rem;
-  border-radius: 14px;
-  background: #0c0c0c;
-  border: 1px solid var(--line);
-}
-
-.stat-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.74rem;
-  color: var(--ink-muted);
-  margin-bottom: 0.45rem;
-}
-
-.stat-num {
-  display: block;
-  font-size: 1.5rem;
-  font-weight: 800;
-}
-
-.stat-num small {
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--ink-muted);
-}
-
-.stat-num.gold {
-  color: var(--gold-light);
-}
-
-.stat-num.warn {
-  color: #f2a2a2;
-}
-
-.console-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.console-tabs button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.62rem 1rem;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: #0c0c0c;
-  color: var(--ink-muted);
-  font-family: inherit;
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.console-tabs button.active {
-  border-color: var(--gold);
-  background: rgba(212, 173, 85, 0.14);
-  color: var(--gold-light);
-}
-
 .panel-box {
   padding: clamp(1rem, 3vw, 1.5rem);
   border-radius: 16px;
   background: #0c0c0c;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
   gap: 1.2rem;
+}
+
+.approval-banner {
+  margin: 0;
+  padding: 0.8rem 1rem;
+  border-radius: 10px;
+  background: rgba(212, 173, 85, 0.1);
+  border: 1px solid rgba(212, 173, 85, 0.35);
+  color: var(--gold-light);
+  font-size: 0.84rem;
 }
 
 .toolbar {
@@ -1639,11 +2132,6 @@ function waDirectUrl(phone: string, text: string): string {
   align-items: center;
   justify-content: space-between;
   gap: 0.85rem;
-}
-
-.toolbar h2 {
-  margin: 0;
-  font-size: 1.1rem;
 }
 
 .sub-hint {
@@ -1655,21 +2143,20 @@ function waDirectUrl(phone: string, text: string): string {
 .toolbar-right {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.6rem;
+  gap: 0.55rem;
   align-items: center;
 }
 
 .search-wrap {
   flex: 1;
-  min-width: 0;
-  width: 100%;
+  min-width: 220px;
   display: flex;
   align-items: center;
   gap: 0.55rem;
   padding: 0.62rem 0.9rem;
   border-radius: 10px;
   background: #050505;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   color: var(--ink-muted);
 }
 
@@ -1687,11 +2174,11 @@ function waDirectUrl(phone: string, text: string): string {
 .select-input {
   padding: 0.6rem 0.85rem;
   border-radius: 10px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   background: #050505;
   color: var(--ink);
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
 }
 
 .filter-pills {
@@ -1703,7 +2190,7 @@ function waDirectUrl(phone: string, text: string): string {
 .filter-pills button {
   padding: 0.42rem 0.8rem;
   border-radius: 999px;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   background: transparent;
   color: var(--ink-muted);
   font-family: inherit;
@@ -1725,10 +2212,10 @@ function waDirectUrl(phone: string, text: string): string {
 }
 
 .row-card {
-  padding: 1.1rem 1.15rem;
+  padding: 1.15rem 1.2rem;
   border-radius: 12px;
   background: #060606;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
@@ -1742,11 +2229,19 @@ function waDirectUrl(phone: string, text: string): string {
   gap: 0.75rem;
 }
 
+.user-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.8rem;
+  min-width: 0;
+}
+
 .tags-inline {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.45rem;
-  margin-bottom: 0.2rem;
+  margin-bottom: 0.22rem;
 }
 
 .code-tag {
@@ -1754,6 +2249,14 @@ function waDirectUrl(phone: string, text: string): string {
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--gold-light);
+}
+
+.time-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  font-size: 0.72rem;
+  color: var(--ink-dim);
 }
 
 .role-badge {
@@ -1792,12 +2295,58 @@ function waDirectUrl(phone: string, text: string): string {
   color: #f0b96b;
 }
 
+.shop-metrics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.shop-metrics-strip span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: 999px;
+  background: #0e0e0e;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.shop-metrics-strip .money-tag {
+  color: #5ee0a4;
+  border-color: rgba(82, 209, 152, 0.26);
+}
+
+.note-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.note-row input {
+  flex: 1;
+  min-width: 200px;
+  padding: 0.55rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0c0c0c;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.8rem;
+  outline: none;
+}
+
+.note-row input:focus {
+  border-color: var(--gold);
+}
+
 .status-pill {
   padding: 0.28rem 0.7rem;
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 700;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   text-transform: capitalize;
 }
 
@@ -1855,7 +2404,7 @@ function waDirectUrl(phone: string, text: string): string {
   gap: 0.38rem;
   padding: 0.48rem 0.85rem;
   border-radius: 8px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   background: transparent;
   color: var(--ink);
   font-family: inherit;
@@ -1896,14 +2445,14 @@ function waDirectUrl(phone: string, text: string): string {
   text-align: center;
   color: var(--ink-muted);
   font-size: 0.88rem;
-  border: 1px dashed var(--line);
+  border: 1px dashed rgba(255, 255, 255, 0.12);
   border-radius: 12px;
 }
 
 .empty-mini {
   padding: 1rem;
   border-radius: 10px;
-  border: 1px dashed var(--line);
+  border: 1px dashed rgba(255, 255, 255, 0.12);
   color: var(--ink-muted);
   font-size: 0.8rem;
 }
@@ -1944,7 +2493,7 @@ function waDirectUrl(phone: string, text: string): string {
   padding: 0.75rem 0.9rem;
   border-radius: 10px;
   background: #0c0c0c;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .cred-info {
@@ -1979,7 +2528,7 @@ function waDirectUrl(phone: string, text: string): string {
   width: 32px;
   height: 32px;
   border-radius: 999px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   background: transparent;
   color: var(--ink-muted);
   display: grid;
@@ -2020,7 +2569,7 @@ function waDirectUrl(phone: string, text: string): string {
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-bottom: 0.9rem;
+  margin-bottom: 0.4rem;
 }
 
 .role-toggle {
@@ -2039,7 +2588,7 @@ function waDirectUrl(phone: string, text: string): string {
 .role-toggle button {
   padding: 0.65rem 1rem;
   border-radius: 10px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   background: #060606;
   color: var(--ink-muted);
   font-family: inherit;
@@ -2088,7 +2637,7 @@ function waDirectUrl(phone: string, text: string): string {
   min-width: 0;
   padding: 0.72rem 0.85rem;
   border-radius: 9px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   background: #050505;
   color: var(--ink);
   font-family: inherit;
@@ -2141,7 +2690,7 @@ function waDirectUrl(phone: string, text: string): string {
   padding: 1.1rem;
   border-radius: 12px;
   background: #060606;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
@@ -2157,7 +2706,7 @@ function waDirectUrl(phone: string, text: string): string {
   padding: 0.95rem;
   border-radius: 10px;
   background: #0c0c0c;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -2194,7 +2743,7 @@ function waDirectUrl(phone: string, text: string): string {
   width: 30px;
   height: 30px;
   border-radius: 8px;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   background: transparent;
   color: var(--ink-muted);
   display: grid;
@@ -2257,7 +2806,7 @@ function waDirectUrl(phone: string, text: string): string {
   gap: 0.75rem;
   padding: 1.2rem 1.3rem 1rem;
   background: #111111;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .modal-head h3 {
