@@ -1,0 +1,36 @@
+# Nuxt dev/build outputs
+.output
+.data
+.nuxt
+.nitro
+.cache
+dist
+
+# Node dependencies
+node_modules
+
+# Logs
+logs
+*.log
+
+# Misc
+.DS_Store
+.fleet
+.idea
+
+# Local env files
+.env
+.env.*
+!.env.example
+
+# Raw source videos (optimized versions live in public/videos)
+video-origem/
+
+# Unused extracted video frames (keep only active posters and cover)
+public/frames/*
+!public/frames/frame_0001.webp
+!public/frames/frame_0050.webp
+!public/frames/frame_0096.webp
+!public/frames/frame_0141.webp
+!public/frames/frame_0186.webp
+!public/frames/frame_0235.webp
