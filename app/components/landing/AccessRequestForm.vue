@@ -175,16 +175,18 @@ async function copyId() {
         <div class="barber-rows">
           <div v-for="(barber, idx) in form.barbers" :key="barber.id" class="barber-input-row">
             <span class="barber-idx">{{ idx + 1 }}</span>
-            <input
-              v-model="barber.name"
-              type="text"
-              :placeholder="t.form.barberNamePlaceholder"
-            />
-            <input
-              v-model="barber.contact"
-              type="text"
-              :placeholder="t.form.barberContactPlaceholder"
-            />
+            <div class="barber-fields">
+              <input
+                v-model="barber.name"
+                type="text"
+                :placeholder="t.form.barberNamePlaceholder"
+              />
+              <input
+                v-model="barber.contact"
+                type="text"
+                :placeholder="t.form.barberContactPlaceholder"
+              />
+            </div>
             <button
               type="button"
               class="remove-barber-btn"
@@ -411,21 +413,21 @@ async function copyId() {
 .barber-input-row {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) 34px;
-  gap: 0.45rem;
+  gap: 0.5rem;
   align-items: center;
 }
 
-.barber-input-row input:nth-of-type(2) {
-  grid-column: 2 / 4;
+.barber-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.45rem;
+  min-width: 0;
 }
 
 @media (min-width: 600px) {
-  .barber-input-row {
-    grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr) 34px;
+  .barber-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.5rem;
-  }
-  .barber-input-row input:nth-of-type(2) {
-    grid-column: auto;
   }
 }
 
