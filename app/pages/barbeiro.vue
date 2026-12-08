@@ -287,21 +287,31 @@ async function toggleWorkDay(dayNum: number) {
 
 .days-grid {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 0.5rem;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.3rem;
 }
 
 .day-btn {
-  padding: 0.7rem 0.35rem;
-  border-radius: 10px;
+  padding: 0.6rem 0.15rem;
+  border-radius: 9px;
   border: 1px solid var(--line-strong);
   background: #060608;
   color: var(--ink-muted);
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: 0.72rem;
   font-weight: 700;
   cursor: pointer;
   transition: all 0.2s ease;
+}
+
+@media (min-width: 480px) {
+  .days-grid {
+    gap: 0.5rem;
+  }
+  .day-btn {
+    padding: 0.7rem 0.35rem;
+    font-size: 0.82rem;
+  }
 }
 
 .day-btn.active {

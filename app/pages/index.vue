@@ -539,19 +539,20 @@ const activeShop = computed(
 
 .whitelabel-grid {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 2rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
   align-items: start;
 }
 
 @media (min-width: 920px) {
   .whitelabel-grid {
-    grid-template-columns: 0.86fr 1.14fr;
+    grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
     gap: 2.75rem;
   }
 }
 
 .shop-selector-col {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
@@ -628,6 +629,8 @@ const activeShop = computed(
 }
 
 .shop-preview {
+  min-width: 0;
+  width: 100%;
   border-radius: 18px;
   border: 1px solid rgba(201, 162, 77, 0.26);
   background: rgba(10, 10, 14, 0.94);
@@ -636,14 +639,19 @@ const activeShop = computed(
 }
 
 .preview-topbar {
-  padding: 0.8rem 1.25rem;
+  padding: 0.8rem 1rem;
   border-bottom: 1px solid var(--line);
   background: rgba(5, 5, 7, 0.95);
+  overflow: hidden;
 }
 
 .preview-url {
-  font-size: 0.76rem;
+  display: block;
+  font-size: 0.74rem;
   color: var(--gold-light);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .preview-cover {
@@ -719,10 +727,16 @@ const activeShop = computed(
 }
 
 .preview-content {
-  padding: 1.25rem 1.45rem 1.5rem;
+  padding: 1.1rem 1rem 1.35rem;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.15rem;
+}
+
+@media (min-width: 480px) {
+  .preview-content {
+    padding: 1.25rem 1.45rem 1.5rem;
+  }
 }
 
 .preview-tagline {
@@ -747,11 +761,19 @@ const activeShop = computed(
 
 .preview-barbers {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.6rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.55rem;
+}
+
+@media (min-width: 480px) {
+  .preview-barbers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
 }
 
 .barber-chip {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 0.65rem;
@@ -880,16 +902,20 @@ const activeShop = computed(
 
 .request-grid {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 2.5rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2.25rem;
   align-items: start;
 }
 
 @media (min-width: 920px) {
   .request-grid {
-    grid-template-columns: 0.9fr 1.1fr;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
     gap: 3.5rem;
   }
+}
+
+.request-copy {
+  min-width: 0;
 }
 
 .flow-cards {

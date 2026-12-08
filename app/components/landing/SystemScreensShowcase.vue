@@ -525,21 +525,25 @@ function triggerBookingDemo() {
 }
 
 .showcase-body {
-  padding: clamp(1.5rem, 3.2vw, 2.5rem);
+  padding: clamp(1rem, 3.2vw, 2.5rem);
 }
 
 .screen-split {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 2.25rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
   align-items: center;
 }
 
 @media (min-width: 960px) {
   .screen-split {
-    grid-template-columns: 0.82fr 1.18fr;
+    grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
     gap: 2.75rem;
   }
+}
+
+.screen-explain {
+  min-width: 0;
 }
 
 .screen-tag {
@@ -600,13 +604,16 @@ function triggerBookingDemo() {
 }
 
 .mock-window {
+  min-width: 0;
+  width: 100%;
   border-radius: 16px;
   border: 1px solid var(--line-strong);
   background: #08080b;
-  padding: 1.3rem;
+  padding: clamp(0.9rem, 2.5vw, 1.3rem);
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 0.95rem;
+  overflow: hidden;
 }
 
 .mock-head {
@@ -714,20 +721,35 @@ function triggerBookingDemo() {
 
 .cash-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.65rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
 }
 
 .cash-card {
-  padding: 0.8rem;
+  min-width: 0;
+  padding: 0.72rem;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--line);
 }
 
 .cash-card.highlight {
+  grid-column: 1 / -1;
   border-color: rgba(212, 173, 85, 0.32);
   background: rgba(212, 173, 85, 0.06);
+}
+
+@media (min-width: 520px) {
+  .cash-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+  .cash-card {
+    padding: 0.8rem;
+  }
+  .cash-card.highlight {
+    grid-column: auto;
+  }
 }
 
 .cash-label {
@@ -812,16 +834,17 @@ function triggerBookingDemo() {
 .team-row {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.6rem 0.75rem;
+  gap: 0.65rem;
+  padding: 0.6rem 0.7rem;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--line);
+  min-width: 0;
 }
 
 .team-avatar {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 999px;
   object-fit: cover;
   object-position: center top;
@@ -830,20 +853,30 @@ function triggerBookingDemo() {
 
 .team-info {
   flex: 1;
+  min-width: 0;
+}
+
+.team-info strong,
+.team-info small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .team-info strong {
   display: block;
-  font-size: 0.83rem;
+  font-size: 0.82rem;
 }
 
 .team-info small {
-  font-size: 0.72rem;
+  display: block;
+  font-size: 0.71rem;
   color: var(--ink-muted);
 }
 
 .team-right {
   text-align: right;
+  flex-shrink: 0;
 }
 
 .cuts-badge {
@@ -915,21 +948,31 @@ function triggerBookingDemo() {
 
 .days-row {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 0.4rem;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.25rem;
 }
 
 .day-pill {
-  padding: 0.48rem 0.2rem;
-  border-radius: 8px;
+  padding: 0.44rem 0.1rem;
+  border-radius: 7px;
   font-family: inherit;
-  font-size: 0.73rem;
+  font-size: 0.68rem;
   font-weight: 600;
   border: 1px solid var(--line);
   background: transparent;
   color: var(--ink-dim);
   cursor: pointer;
   transition: all 0.2s ease;
+}
+
+@media (min-width: 480px) {
+  .days-row {
+    gap: 0.4rem;
+  }
+  .day-pill {
+    padding: 0.48rem 0.2rem;
+    font-size: 0.73rem;
+  }
 }
 
 .day-pill.on {
@@ -946,9 +989,10 @@ function triggerBookingDemo() {
 
 .sched-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.85rem;
-  padding: 0.7rem 0.85rem;
+  gap: 0.65rem;
+  padding: 0.68rem 0.75rem;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--line);
@@ -961,14 +1005,15 @@ function triggerBookingDemo() {
 }
 
 .sched-time {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 700;
   color: var(--gold-light);
-  min-width: 44px;
+  min-width: 40px;
 }
 
 .sched-info {
   flex: 1;
+  min-width: 120px;
 }
 
 .sched-info strong {
@@ -1004,6 +1049,8 @@ function triggerBookingDemo() {
 }
 
 .client-mock {
+  min-width: 0;
+  width: 100%;
   border-radius: 16px;
   border: 1px solid rgba(212, 173, 85, 0.3);
   background: #08080b;
@@ -1083,10 +1130,16 @@ function triggerBookingDemo() {
 }
 
 .client-body {
-  padding: 1.15rem 1.25rem 1.3rem;
+  padding: 1rem 0.95rem 1.2rem;
   display: flex;
   flex-direction: column;
-  gap: 1.05rem;
+  gap: 1rem;
+}
+
+@media (min-width: 480px) {
+  .client-body {
+    padding: 1.15rem 1.25rem 1.3rem;
+  }
 }
 
 .pick-services {
@@ -1134,15 +1187,16 @@ function triggerBookingDemo() {
 
 .pick-barbers {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.55rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
 }
 
 .pick-barber-card {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 0.65rem 0.45rem;
+  padding: 0.58rem 0.3rem;
   border-radius: 12px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.02);
@@ -1182,8 +1236,14 @@ function triggerBookingDemo() {
 
 .pick-times {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.45rem;
+}
+
+@media (min-width: 420px) {
+  .pick-times {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .time-chip {
@@ -1211,16 +1271,25 @@ function triggerBookingDemo() {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  padding: 0.88rem 1rem;
+  padding: 0.85rem 1rem;
   border: 0;
-  border-radius: 999px;
+  border-radius: 14px;
   background: linear-gradient(135deg, #e0bc67, #b68c33);
   color: #060608;
   font-family: inherit;
-  font-size: 0.83rem;
+  font-size: 0.8rem;
   font-weight: 700;
+  text-align: center;
+  line-height: 1.3;
   cursor: pointer;
   transition: filter 0.2s ease, transform 0.2s ease;
+}
+
+@media (min-width: 480px) {
+  .client-wa-btn {
+    border-radius: 999px;
+    font-size: 0.83rem;
+  }
 }
 
 .client-wa-btn:hover {

@@ -69,7 +69,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 1.25rem;
+  padding: 0.75rem;
   overflow-y: auto;
 }
 
@@ -78,10 +78,10 @@ onBeforeUnmount(() => {
   max-width: 720px;
   max-height: 92vh;
   overflow-y: auto;
-  border-radius: 20px;
+  border-radius: 18px;
   background: #08080b;
   border: 1px solid rgba(212, 173, 85, 0.35);
-  padding: 1.4rem;
+  padding: clamp(0.9rem, 3vw, 1.4rem);
   box-shadow: 0 32px 90px rgba(0, 0, 0, 0.85);
 }
 

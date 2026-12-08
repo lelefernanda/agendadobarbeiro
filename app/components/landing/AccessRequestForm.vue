@@ -279,7 +279,9 @@ async function copyId() {
 <style scoped>
 .request-panel {
   position: relative;
-  padding: clamp(1.5rem, 3vw, 2.25rem);
+  min-width: 0;
+  width: 100%;
+  padding: clamp(1.15rem, 3vw, 2.25rem);
   border-radius: 18px;
   background: rgba(10, 10, 14, 0.9);
   border: 1px solid rgba(201, 162, 77, 0.28);
@@ -299,13 +301,13 @@ async function copyId() {
 
 .form-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.05rem;
 }
 
 @media (min-width: 640px) {
   .form-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .full-span {
     grid-column: span 2;
@@ -408,17 +410,22 @@ async function copyId() {
 
 .barber-input-row {
   display: grid;
-  grid-template-columns: 22px 1fr 1fr 34px;
-  gap: 0.5rem;
+  grid-template-columns: 20px minmax(0, 1fr) 34px;
+  gap: 0.45rem;
   align-items: center;
 }
 
-@media (max-width: 600px) {
+.barber-input-row input:nth-of-type(2) {
+  grid-column: 2 / 4;
+}
+
+@media (min-width: 600px) {
   .barber-input-row {
-    grid-template-columns: 20px 1fr 34px;
+    grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr) 34px;
+    gap: 0.5rem;
   }
   .barber-input-row input:nth-of-type(2) {
-    grid-column: 2 / 3;
+    grid-column: auto;
   }
 }
 
@@ -450,8 +457,14 @@ async function copyId() {
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem;
+  gap: 0.7rem;
   margin-top: 0.3rem;
+}
+
+@media (max-width: 480px) {
+  .actions > * {
+    width: 100%;
+  }
 }
 
 .confirmed-box {

@@ -1064,7 +1064,8 @@ function waDirectUrl(phone: string, text: string): string {
 
 .search-wrap {
   flex: 1;
-  min-width: 220px;
+  min-width: 0;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 0.55rem;
@@ -1322,9 +1323,15 @@ function waDirectUrl(phone: string, text: string): string {
 
 .role-toggle {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 0.5rem;
   max-width: 520px;
+}
+
+@media (min-width: 540px) {
+  .role-toggle {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 .role-toggle button {

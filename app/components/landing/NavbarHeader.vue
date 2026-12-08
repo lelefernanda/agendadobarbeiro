@@ -116,23 +116,37 @@ function triggerRequest() {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.7rem;
+  gap: 0.6rem;
   text-decoration: none;
   color: var(--ink);
+  min-width: 0;
 }
 
 .brand-logo {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   object-fit: contain;
   display: block;
+  flex-shrink: 0;
   filter: drop-shadow(0 0 8px rgba(212, 173, 85, 0.35));
 }
 
 .brand-name {
-  font-size: 0.8rem;
+  font-size: 0.74rem;
   font-weight: 700;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+}
+
+@media (min-width: 480px) {
+  .brand-logo {
+    width: 30px;
+    height: 30px;
+  }
+  .brand-name {
+    font-size: 0.8rem;
+    letter-spacing: 0.18em;
+  }
 }
 
 .nav-links {
@@ -198,8 +212,15 @@ function triggerRequest() {
 }
 
 .nav-pill {
+  display: none;
   padding: 0.56rem 1.2rem;
   font-size: 0.8rem;
+}
+
+@media (min-width: 540px) {
+  .nav-pill {
+    display: inline-flex;
+  }
 }
 
 .login-link {
