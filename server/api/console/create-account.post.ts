@@ -11,14 +11,15 @@ interface BarberBatchInput {
 
 interface CreateAccountBody {
   role: 'owner' | 'barber'
-  full_name: string
-  email: string
+  existing_owner_id?: string
+  full_name?: string
+  email?: string
   password?: string
   phone?: string
   // Optional: if creating a single barber, link directly to a barbershop
   barbershop_id?: string
   specialty?: string
-  // Optional: if creating an owner, create their first barbershop too
+  // Optional: if creating an owner (or new unit for existing owner), create their barbershop
   barbershop?: {
     name: string
     slug: string
@@ -26,7 +27,7 @@ interface CreateAccountBody {
     city: string
     phone_whatsapp: string
   }
-  // Optional: if creating an owner + barbershop from a request, also create their barbers in one batch
+  // Optional: also create the unit's barbers in one batch
   barbers?: BarberBatchInput[]
 }
 
@@ -35,6 +36,7 @@ interface CreatedCredential {
   full_name: string
   email: string
   password: string
+  existingLogin?: boolean
   phone: string | null
   identification_code: string
 }
@@ -59,66 +61,103 @@ export default defineEventHandler(async (event) => {
 
   // 1. Validar payload
   const body = await readBody<CreateAccountBody>(event)
-  if (!body?.email?.trim() || !body?.full_name?.trim()) {
-    throw createError({ statusCode: 400, statusMessage: 'Nome e e-mail são obrigatórios.' })
-  }
-  if (body.role !== 'owner' && body.role !== 'barber') {
+  if (body?.role !== 'owner' && body?.role !== 'barber') {
     throw createError({ statusCode: 400, statusMessage: 'Perfil inválido.' })
   }
-  if (body.role === 'barber' && !body.barbershop_id) {
-    throw createError({ statusCode: 400, statusMessage: 'Selecione a barbearia do barbeiro.' })
-  }
 
-  const finalPassword = body.password?.trim() || generateSystemPassword('BRB')
-  if (finalPassword.length < 6) {
-    throw createError({ statusCode: 400, statusMessage: 'A senha precisa ter no mínimo 6 caracteres.' })
-  }
+  let newUserId = ''
+  let newProfile: Database['public']['Tables']['profiles']['Row']
+  let mainCredential: CreatedCredential
 
-  // 2. Criar usuário principal no Supabase Auth já confirmado
-  const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
-    email: body.email.trim().toLowerCase(),
-    password: finalPassword,
-    email_confirm: true,
-  })
+  // Caso A: Nova unidade para um dono JÁ existente (mantém o mesmo login e senha dele!)
+  if (body.role === 'owner' && body.existing_owner_id?.trim()) {
+    if (!body.barbershop?.name?.trim()) {
+      throw createError({ statusCode: 400, statusMessage: 'Informe os dados da nova barbearia.' })
+    }
 
-  if (createErr || !created.user) {
-    throw createError({
-      statusCode: 400,
-      statusMessage: createErr?.message || 'Erro ao criar conta de autenticação.',
-    })
-  }
+    const { data: existingProf, error: existingErr } = await adminClient
+      .from('profiles')
+      .select('*')
+      .eq('id', body.existing_owner_id.trim())
+      .eq('role', 'owner')
+      .maybeSingle()
 
-  const newUserId = created.user.id
+    if (existingErr || !existingProf) {
+      throw createError({ statusCode: 404, statusMessage: 'Dono selecionado não encontrado.' })
+    }
 
-  // 3. Inserir perfil ativo na tabela public.profiles
-  const { data: newProfile, error: profErr } = await adminClient
-    .from('profiles')
-    .insert({
-      id: newUserId,
-      role: body.role,
-      full_name: body.full_name.trim(),
+    newUserId = existingProf.id
+    newProfile = existingProf
+    mainCredential = {
+      role: 'owner',
+      full_name: existingProf.full_name,
+      email: existingProf.email,
+      password: '',
+      existingLogin: true,
+      phone: existingProf.phone,
+      identification_code: existingProf.identification_code,
+    }
+  } else {
+    // Caso B: Novo usuário (Dono novo OU Barbeiro avulso)
+    if (!body.email?.trim() || !body.full_name?.trim()) {
+      throw createError({ statusCode: 400, statusMessage: 'Nome e e-mail são obrigatórios.' })
+    }
+    if (body.role === 'barber' && !body.barbershop_id) {
+      throw createError({ statusCode: 400, statusMessage: 'Selecione a barbearia do barbeiro.' })
+    }
+
+    const finalPassword = body.password?.trim() || generateSystemPassword(body.role === 'owner' ? 'BRB' : 'BAR')
+    if (finalPassword.length < 6) {
+      throw createError({ statusCode: 400, statusMessage: 'A senha precisa ter no mínimo 6 caracteres.' })
+    }
+
+    // 2. Criar usuário principal no Supabase Auth já confirmado
+    const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
       email: body.email.trim().toLowerCase(),
-      phone: body.phone?.trim() || null,
-      access_status: 'active',
+      password: finalPassword,
+      email_confirm: true,
     })
-    .select('*')
-    .single()
 
-  if (profErr) {
-    await adminClient.auth.admin.deleteUser(newUserId)
-    throw createError({ statusCode: 400, statusMessage: profErr.message })
+    if (createErr || !created.user) {
+      throw createError({
+        statusCode: 400,
+        statusMessage: createErr?.message || 'Erro ao criar conta de autenticação.',
+      })
+    }
+
+    newUserId = created.user.id
+
+    // 3. Inserir perfil ativo na tabela public.profiles
+    const { data: insertedProf, error: profErr } = await adminClient
+      .from('profiles')
+      .insert({
+        id: newUserId,
+        role: body.role,
+        full_name: body.full_name.trim(),
+        email: body.email.trim().toLowerCase(),
+        phone: body.phone?.trim() || null,
+        access_status: 'active',
+      })
+      .select('*')
+      .single()
+
+    if (profErr || !insertedProf) {
+      await adminClient.auth.admin.deleteUser(newUserId)
+      throw createError({ statusCode: 400, statusMessage: profErr?.message || 'Erro ao salvar perfil.' })
+    }
+
+    newProfile = insertedProf
+    mainCredential = {
+      role: body.role,
+      full_name: newProfile.full_name,
+      email: newProfile.email,
+      password: finalPassword,
+      phone: newProfile.phone,
+      identification_code: newProfile.identification_code,
+    }
   }
 
-  const mainCredential: CreatedCredential = {
-    role: body.role,
-    full_name: newProfile.full_name,
-    email: newProfile.email,
-    password: finalPassword,
-    phone: newProfile.phone,
-    identification_code: newProfile.identification_code,
-  }
-
-  // 4. Se for dono com dados iniciais de barbearia, cria a unidade
+  // 4. Se for dono com dados de barbearia, cria a unidade
   let createdShop: Database['public']['Tables']['barbershops']['Row'] | null = null
   if (body.role === 'owner' && body.barbershop?.name?.trim()) {
     const cleanSlug = slugifyServer(body.barbershop.slug || body.barbershop.name)
@@ -132,14 +171,19 @@ export default defineEventHandler(async (event) => {
         address: body.barbershop.address.trim(),
         city: body.barbershop.city.trim(),
         phone_whatsapp: body.barbershop.phone_whatsapp.trim(),
-        email: body.email.trim().toLowerCase(),
+        email: newProfile.email,
         access_status: 'active',
       })
       .select('*')
       .single()
 
     if (shopErr) {
-      throw createError({ statusCode: 400, statusMessage: `Dono criado, mas erro na barbearia: ${shopErr.message}` })
+      throw createError({
+        statusCode: 400,
+        statusMessage: body.existing_owner_id
+          ? `Erro ao cadastrar nova unidade: ${shopErr.message}`
+          : `Dono criado, mas erro na barbearia: ${shopErr.message}`,
+      })
     }
     createdShop = shopData
   }
@@ -235,7 +279,7 @@ export default defineEventHandler(async (event) => {
       .insert({
         barbershop_id: body.barbershop_id,
         barber_id: newUserId,
-        display_name: body.full_name.trim(),
+        display_name: (body.full_name || newProfile.full_name).trim(),
         specialty: body.specialty?.trim() || null,
         access_status: 'active',
       })

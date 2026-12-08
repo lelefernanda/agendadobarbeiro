@@ -65,6 +65,7 @@ interface CreatedCredential {
   full_name: string
   email: string
   password: string
+  existingLogin?: boolean
   phone: string | null
   identification_code: string
 }
@@ -161,7 +162,9 @@ const newShopForm = reactive({
   email: '',
 })
 
-// Formulário de novo login (Dono + Barbearia + Barbeiros OU Barbeiro avulso)
+// Formulário de novo login (Dono novo + Barbearia | Nova Unidade de dono existente | Barbeiro avulso)
+type CreateAccountMode = 'new_owner' | 'existing_owner' | 'barber'
+const createMode = ref<CreateAccountMode>('new_owner')
 const creatingAccount = ref(false)
 const createError = ref('')
 const createdSummary = ref<CreatedSummary | null>(null)
@@ -171,6 +174,7 @@ let nextDraftBarberId = 1
 
 const accountForm = reactive({
   role: 'owner' as 'owner' | 'barber',
+  existing_owner_id: '',
   full_name: '',
   email: '',
   password: generatePassword('BRB'),
@@ -258,10 +262,56 @@ function parseRequestedBarbers(raw: unknown): Array<{ name?: string; contact?: s
   return []
 }
 
-function switchCreateRole(role: 'owner' | 'barber') {
-  accountForm.role = role
-  accountForm.password = generatePassword(role === 'owner' ? ownerPassPrefix.value : barberPassPrefix.value)
+function switchCreateMode(mode: CreateAccountMode) {
+  createMode.value = mode
+  accountForm.role = mode === 'barber' ? 'barber' : 'owner'
+  if (mode !== 'existing_owner') {
+    accountForm.existing_owner_id = ''
+  }
+  accountForm.password = generatePassword(mode === 'barber' ? barberPassPrefix.value : ownerPassPrefix.value)
   createError.value = ''
+}
+
+function buildSmartSlug(name: string, city: string): string {
+  const base = slugify(name)
+  if (!base) return ''
+  const existingSlugs = new Set(shops.value.map((s) => s.slug.toLowerCase()))
+  if (!existingSlugs.has(base)) return base
+  const citySlug = slugify(city)
+  if (citySlug) {
+    const withCity = `${base}-${citySlug}`
+    if (!existingSlugs.has(withCity)) return withCity
+  }
+  let idx = 2
+  while (existingSlugs.has(`${base}-${idx}`)) idx++
+  return `${base}-${idx}`
+}
+
+function refreshAccountSlug() {
+  accountForm.shop_slug = buildSmartSlug(accountForm.shop_name, accountForm.shop_city)
+}
+
+function pickSuggestedShopName(name: string, ownerId?: string) {
+  accountForm.shop_name = name
+  if (ownerId && createMode.value !== 'existing_owner') {
+    createMode.value = 'existing_owner'
+    accountForm.role = 'owner'
+    accountForm.existing_owner_id = ownerId
+  }
+  refreshAccountSlug()
+}
+
+function linkToExistingOwner(owner: ProfileRow, suggestedShopName?: string) {
+  createMode.value = 'existing_owner'
+  accountForm.role = 'owner'
+  accountForm.existing_owner_id = owner.id
+  if (!accountForm.shop_whatsapp && owner.phone) {
+    accountForm.shop_whatsapp = owner.phone
+  }
+  if (suggestedShopName && !accountForm.shop_name.trim()) {
+    accountForm.shop_name = suggestedShopName
+  }
+  refreshAccountSlug()
 }
 
 function addDraftBarber() {
@@ -380,6 +430,59 @@ onBeforeUnmount(() => {
 // Contadores para navegação
 const pendingRequestsCount = computed(() => requests.value.filter((r) => r.status === 'pending').length)
 const ownersList = computed(() => profiles.value.filter((p) => p.role === 'owner'))
+const uniqueShopNames = computed(() => {
+  const seen = new Set<string>()
+  const list: Array<{ name: string; ownerId: string; ownerName: string; cities: string[] }> = []
+  for (const s of shops.value) {
+    const key = `${s.owner_id}::${s.name.trim().toLowerCase()}`
+    if (seen.has(key)) {
+      const found = list.find((x) => `${x.ownerId}::${x.name.trim().toLowerCase()}` === key)
+      if (found && s.city && !found.cities.includes(s.city)) found.cities.push(s.city)
+      continue
+    }
+    seen.add(key)
+    list.push({
+      name: s.name.trim(),
+      ownerId: s.owner_id,
+      ownerName: ownerNameById(s.owner_id),
+      cities: s.city ? [s.city] : [],
+    })
+  }
+  return list
+})
+
+const selectedExistingOwner = computed(() =>
+  ownersList.value.find((o) => o.id === accountForm.existing_owner_id) ?? null,
+)
+
+const selectedExistingOwnerShopNames = computed(() => {
+  if (!accountForm.existing_owner_id) return []
+  return uniqueShopNames.value.filter((item) => item.ownerId === accountForm.existing_owner_id)
+})
+
+const detectedExistingOwner = computed(() => {
+  if (createMode.value !== 'new_owner') return null
+  const emailQ = accountForm.email.trim().toLowerCase()
+  const nameQ = accountForm.full_name.trim().toLowerCase()
+  const shopQ = accountForm.shop_name.trim().toLowerCase()
+
+  if (emailQ.length >= 4) {
+    const byEmail = ownersList.value.find((o) => o.email.toLowerCase() === emailQ)
+    if (byEmail) return { owner: byEmail, reason: 'Mesmo e-mail já cadastrado' }
+  }
+  if (nameQ.length >= 3) {
+    const byName = ownersList.value.find((o) => o.full_name.toLowerCase().includes(nameQ))
+    if (byName) return { owner: byName, reason: 'Dono com nome parecido já cadastrado' }
+  }
+  if (shopQ.length >= 3) {
+    const matchingShop = shops.value.find((s) => s.name.toLowerCase().includes(shopQ))
+    if (matchingShop) {
+      const owner = ownersList.value.find((o) => o.id === matchingShop.owner_id)
+      if (owner) return { owner, reason: `Barbearia "${matchingShop.name}" já pertence a este dono` }
+    }
+  }
+  return null
+})
 const uniqueCities = computed(() => {
   const set = new Set<string>()
   shops.value.forEach((s) => {
@@ -512,15 +615,24 @@ function prefillFromRequest(req: RequestRow) {
   createdSummary.value = null
   createError.value = ''
 
+  const existingOwner = ownersList.value.find((o) => o.email.toLowerCase() === req.email.trim().toLowerCase())
+  if (existingOwner) {
+    createMode.value = 'existing_owner'
+    accountForm.existing_owner_id = existingOwner.id
+  } else {
+    createMode.value = 'new_owner'
+    accountForm.existing_owner_id = ''
+  }
+
   accountForm.role = 'owner'
   accountForm.full_name = req.owner_name
   accountForm.email = req.email
   accountForm.phone = req.phone
   accountForm.password = generatePassword(ownerPassPrefix.value)
   accountForm.shop_name = req.barbershop_name
-  accountForm.shop_slug = slugify(req.barbershop_name)
   accountForm.shop_address = req.address
   accountForm.shop_city = req.address.split('—').pop()?.trim() || ''
+  accountForm.shop_slug = buildSmartSlug(req.barbershop_name, accountForm.shop_city)
   accountForm.shop_whatsapp = req.phone
 
   const reqBarbers = parseRequestedBarbers(req.requested_barbers)
@@ -742,6 +854,11 @@ async function handleCreateAccount() {
     }
   }
 
+  if (createMode.value === 'existing_owner' && !accountForm.existing_owner_id) {
+    createError.value = 'Selecione o dono já cadastrado para vincular esta nova unidade.'
+    return
+  }
+
   creatingAccount.value = true
 
   try {
@@ -755,25 +872,32 @@ async function handleCreateAccount() {
 
     const payload: Record<string, unknown> = {
       role: accountForm.role,
-      full_name: accountForm.full_name,
-      email: accountForm.email,
-      password: accountForm.password.trim() || generatePassword(accountForm.role === 'owner' ? 'BRB' : 'BAR'),
-      phone: accountForm.phone,
+    }
+
+    if (createMode.value === 'existing_owner') {
+      payload.existing_owner_id = accountForm.existing_owner_id
+    } else {
+      payload.full_name = accountForm.full_name
+      payload.email = accountForm.email
+      payload.password =
+        accountForm.password.trim() ||
+        generatePassword(accountForm.role === 'owner' ? ownerPassPrefix.value : barberPassPrefix.value)
+      payload.phone = accountForm.phone
     }
 
     if (accountForm.role === 'owner' && accountForm.shop_name.trim()) {
       payload.barbershop = {
         name: accountForm.shop_name,
-        slug: accountForm.shop_slug || slugify(accountForm.shop_name),
+        slug: accountForm.shop_slug || buildSmartSlug(accountForm.shop_name, accountForm.shop_city),
         city: accountForm.shop_city,
         address: accountForm.shop_address,
-        phone_whatsapp: accountForm.shop_whatsapp || accountForm.phone,
+        phone_whatsapp: accountForm.shop_whatsapp || selectedExistingOwner.value?.phone || accountForm.phone,
       }
       if (includedBarbers.length > 0) {
         payload.barbers = includedBarbers.map((b) => ({
           full_name: b.full_name.trim(),
           email: b.email.trim().toLowerCase(),
-          password: b.password.trim() || generatePassword('BAR'),
+          password: b.password.trim() || generatePassword(barberPassPrefix.value),
           phone: b.phone.trim(),
           specialty: b.specialty.trim(),
         }))
@@ -814,17 +938,20 @@ async function handleCreateAccount() {
     }
     copiedCredentials.value = false
 
-    const totalCreated = 1 + (res.createdBarbers?.length ?? 0)
+    const totalBarbers = res.createdBarbers?.length ?? 0
     notify(
-      totalCreated > 1
-        ? `${totalCreated} acessos criados e liberados com sucesso!`
-        : `Acesso criado (${res.profile.identification_code}) para ${res.profile.full_name}!`,
+      res.mainCredential.existingLogin
+        ? `Nova unidade vinculada a ${res.profile.full_name}${totalBarbers > 0 ? ` (+ ${totalBarbers} barbeiro(s))` : ''}!`
+        : totalBarbers > 0
+          ? `${1 + totalBarbers} acessos criados e liberados com sucesso!`
+          : `Acesso criado (${res.profile.identification_code}) para ${res.profile.full_name}!`,
     )
 
     Object.assign(accountForm, {
+      existing_owner_id: '',
       full_name: '',
       email: '',
-      password: generatePassword(accountForm.role === 'owner' ? 'BRB' : 'BAR'),
+      password: generatePassword(accountForm.role === 'owner' ? ownerPassPrefix.value : barberPassPrefix.value),
       phone: '',
       specialty: '',
       shop_name: '',
@@ -863,13 +990,22 @@ const credentialsDeliveryText = computed(() => {
     lines.push(`Link exclusivo para seus clientes: ${origin}/b/${s.barbershop.slug}`)
   }
 
-  lines.push(
-    '',
-    s.mainCredential.role === 'owner' ? '--- ACESSO DO DONO ---' : '--- ACESSO DO BARBEIRO ---',
-    `E-mail: ${s.mainCredential.email}`,
-    `Senha: ${s.mainCredential.password}`,
-    `Código: ${s.mainCredential.identification_code}`,
-  )
+  if (s.mainCredential.existingLogin) {
+    lines.push(
+      '',
+      '--- ACESSO DO DONO (MESMO LOGIN ATUAL) ---',
+      `E-mail: ${s.mainCredential.email}`,
+      'Senha: a mesma que você já utiliza (a nova unidade já aparece no seletor "Trocar unidade" do seu painel).',
+    )
+  } else {
+    lines.push(
+      '',
+      s.mainCredential.role === 'owner' ? '--- ACESSO DO DONO ---' : '--- ACESSO DO BARBEIRO ---',
+      `E-mail: ${s.mainCredential.email}`,
+      `Senha: ${s.mainCredential.password}`,
+      `Código: ${s.mainCredential.identification_code}`,
+    )
+  }
 
   if (s.createdBarbers.length > 0) {
     lines.push('', '--- ACESSOS DOS BARBEIROS ---')
@@ -1467,7 +1603,10 @@ const currentSectionTitle = computed(() => {
                 <div class="cred-info">
                   <strong>{{ createdSummary.mainCredential.full_name }}</strong>
                   <span>E-mail: <code>{{ createdSummary.mainCredential.email }}</code></span>
-                  <span>Senha: <code class="pass-highlight">{{ createdSummary.mainCredential.password }}</code></span>
+                  <span v-if="createdSummary.mainCredential.existingLogin">
+                    Login: <code class="pass-highlight">Mesmo e-mail e senha atuais (nova unidade vinculada!)</code>
+                  </span>
+                  <span v-else>Senha: <code class="pass-highlight">{{ createdSummary.mainCredential.password }}</code></span>
                 </div>
               </div>
 
@@ -1528,19 +1667,102 @@ const currentSectionTitle = computed(() => {
           </div>
 
           <form class="create-form" @submit.prevent="handleCreateAccount">
-            <div class="role-toggle">
-              <button type="button" :class="{ active: accountForm.role === 'owner' }" @click="switchCreateRole('owner')">
+            <datalist id="existing-owners-list">
+              <option v-for="o in ownersList" :key="o.id" :value="o.full_name">{{ o.email }}</option>
+            </datalist>
+            <datalist id="existing-shops-list">
+              <option v-for="s in uniqueShopNames" :key="`${s.ownerId}-${s.name}`" :value="s.name">
+                {{ s.ownerName }} ({{ s.cities.join(', ') }})
+              </option>
+            </datalist>
+
+            <div class="role-toggle three-cols">
+              <button type="button" :class="{ active: createMode === 'new_owner' }" @click="switchCreateMode('new_owner')">
                 Novo Dono + Barbearia
               </button>
-              <button type="button" :class="{ active: accountForm.role === 'barber' }" @click="switchCreateRole('barber')">
+              <button
+                type="button"
+                :class="{ active: createMode === 'existing_owner' }"
+                @click="switchCreateMode('existing_owner')"
+              >
+                Nova Unidade (Dono existente)
+              </button>
+              <button type="button" :class="{ active: createMode === 'barber' }" @click="switchCreateMode('barber')">
                 Novo Barbeiro (avulso)
               </button>
             </div>
 
-            <div class="inline-grid">
+            <!-- Alerta inteligente se o dono/barbearia digitado já existir -->
+            <div v-if="detectedExistingOwner" class="detect-banner">
+              <div>
+                <strong>{{ detectedExistingOwner.reason }}:</strong>
+                <span>
+                  {{ detectedExistingOwner.owner.full_name }} ({{ detectedExistingOwner.owner.email }})
+                  <template v-if="shopsForOwner(detectedExistingOwner.owner.id).length > 0">
+                    — Unidades: {{ shopsForOwner(detectedExistingOwner.owner.id).map((s) => `${s.name} (${s.city})`).join(', ') }}
+                  </template>
+                </span>
+              </div>
+              <button
+                type="button"
+                class="act-btn gold"
+                @click="linkToExistingOwner(detectedExistingOwner.owner, shopsForOwner(detectedExistingOwner.owner.id)[0]?.name)"
+              >
+                <Building2 :size="14" />
+                <span>Vincular como Nova Unidade deste Dono</span>
+              </button>
+            </div>
+
+            <!-- Seleção de dono existente quando for Nova Unidade -->
+            <div v-if="createMode === 'existing_owner'" class="sub-block">
+              <h4>Selecione o dono já cadastrado (mantém o mesmo login e senha)</h4>
+              <div class="inline-grid">
+                <label class="field full">
+                  <span>Proprietário *</span>
+                  <select
+                    v-model="accountForm.existing_owner_id"
+                    required
+                    @change="
+                      () => {
+                        if (selectedExistingOwner?.phone && !accountForm.shop_whatsapp) {
+                          accountForm.shop_whatsapp = selectedExistingOwner.phone
+                        }
+                      }
+                    "
+                  >
+                    <option value="" disabled>Escolha um dono já cadastrado...</option>
+                    <option v-for="o in ownersList" :key="o.id" :value="o.id">
+                      {{ o.full_name }} · {{ o.email }} ({{ shopsForOwner(o.id).length }} unidade{{ shopsForOwner(o.id).length === 1 ? '' : 's' }})
+                    </option>
+                  </select>
+                </label>
+              </div>
+
+              <div v-if="selectedExistingOwnerShopNames.length > 0" class="suggest-row">
+                <span class="suggest-label">Repetir nome de barbearia deste dono:</span>
+                <button
+                  v-for="item in selectedExistingOwnerShopNames"
+                  :key="item.name"
+                  type="button"
+                  class="suggest-chip"
+                  @click="pickSuggestedShopName(item.name)"
+                >
+                  {{ item.name }} <small>({{ item.cities.join(', ') }})</small>
+                </button>
+              </div>
+            </div>
+
+            <!-- Dados de login (apenas para Novo Dono ou Barbeiro avulso) -->
+            <div v-else class="inline-grid">
               <label class="field">
                 <span>Nome completo *</span>
-                <input v-model="accountForm.full_name" type="text" required placeholder="Ex.: Roberto Alves" />
+                <input
+                  v-model="accountForm.full_name"
+                  type="text"
+                  required
+                  :list="createMode === 'new_owner' ? 'existing-owners-list' : undefined"
+                  placeholder="Ex.: Roberto Alves"
+                />
               </label>
               <label class="field">
                 <span>Telefone / WhatsApp</span>
@@ -1564,7 +1786,22 @@ const currentSectionTitle = computed(() => {
 
             <template v-if="accountForm.role === 'owner'">
               <div class="sub-block">
-                <h4>Dados da barbearia deste dono</h4>
+                <h4>{{ createMode === 'existing_owner' ? 'Dados da nova unidade (outra cidade)' : 'Dados da barbearia deste dono' }}</h4>
+
+                <!-- Sugestões rápidas de barbearias já cadastradas -->
+                <div v-if="uniqueShopNames.length > 0 && createMode === 'new_owner'" class="suggest-row">
+                  <span class="suggest-label">Barbearias já cadastradas (clique para adicionar nova unidade ao mesmo dono):</span>
+                  <button
+                    v-for="item in uniqueShopNames.slice(0, 8)"
+                    :key="`${item.ownerId}-${item.name}`"
+                    type="button"
+                    class="suggest-chip"
+                    @click="pickSuggestedShopName(item.name, item.ownerId)"
+                  >
+                    {{ item.name }} <small>· {{ item.ownerName }}</small>
+                  </button>
+                </div>
+
                 <div class="inline-grid">
                   <label class="field">
                     <span>Nome da barbearia *</span>
@@ -1572,17 +1809,24 @@ const currentSectionTitle = computed(() => {
                       v-model="accountForm.shop_name"
                       type="text"
                       required
+                      list="existing-shops-list"
                       placeholder="Ex.: Barbearia Imperial"
-                      @input="accountForm.shop_slug = slugify(accountForm.shop_name)"
+                      @input="refreshAccountSlug"
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Cidade / Estado *</span>
+                    <input
+                      v-model="accountForm.shop_city"
+                      type="text"
+                      required
+                      placeholder="Campinas/SP"
+                      @input="refreshAccountSlug"
                     />
                   </label>
                   <label class="field">
                     <span>Slug do link (/b/...) *</span>
-                    <input v-model="accountForm.shop_slug" type="text" required placeholder="barbearia-imperial" />
-                  </label>
-                  <label class="field">
-                    <span>Cidade / Estado *</span>
-                    <input v-model="accountForm.shop_city" type="text" required placeholder="Campinas/SP" />
+                    <input v-model="accountForm.shop_slug" type="text" required placeholder="barbearia-imperial-campinas" />
                   </label>
                   <label class="field">
                     <span>WhatsApp da barbearia *</span>
@@ -1696,10 +1940,14 @@ const currentSectionTitle = computed(() => {
                 <span>
                   {{
                     creatingAccount
-                      ? 'Criando acessos...'
-                      : accountForm.role === 'owner' && accountForm.barbers.some((b) => b.include)
-                        ? 'Criar e Liberar Dono + Barbeiros'
-                        : 'Criar e Liberar Acesso'
+                      ? 'Salvando...'
+                      : createMode === 'existing_owner'
+                        ? accountForm.barbers.some((b) => b.include)
+                          ? 'Vincular Nova Unidade + Criar Barbeiros'
+                          : 'Vincular Nova Unidade ao Dono'
+                        : accountForm.role === 'owner' && accountForm.barbers.some((b) => b.include)
+                          ? 'Criar e Liberar Dono + Barbeiros'
+                          : 'Criar e Liberar Acesso'
                   }}
                 </span>
               </button>
@@ -2643,13 +2891,76 @@ const currentSectionTitle = computed(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
-  max-width: 520px;
+  max-width: 760px;
 }
 
-@media (min-width: 540px) {
+@media (min-width: 640px) {
   .role-toggle {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .role-toggle.three-cols {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.detect-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.9rem 1.05rem;
+  border-radius: 12px;
+  background: rgba(212, 173, 85, 0.1);
+  border: 1px solid rgba(212, 173, 85, 0.45);
+  font-size: 0.82rem;
+}
+
+.detect-banner strong {
+  display: block;
+  color: var(--gold-light);
+  margin-bottom: 0.15rem;
+}
+
+.detect-banner span {
+  color: var(--ink);
+}
+
+.suggest-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.suggest-label {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+  width: 100%;
+}
+
+.suggest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.34rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 173, 85, 0.4);
+  background: rgba(212, 173, 85, 0.09);
+  color: var(--gold-light);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.suggest-chip small {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.suggest-chip:hover {
+  background: rgba(212, 173, 85, 0.18);
 }
 
 .role-toggle button {
