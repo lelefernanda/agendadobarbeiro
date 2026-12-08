@@ -257,8 +257,8 @@ function statusLabel(status: AccessStatus): string {
   return 'Bloqueio Def.'
 }
 
-function parseRequestedBarbers(raw: unknown): Array<{ name?: string; contact?: string }> {
-  if (Array.isArray(raw)) return raw as Array<{ name?: string; contact?: string }>
+function parseRequestedBarbers(raw: unknown): Array<{ name?: string; contact?: string; phone?: string; specialty?: string }> {
+  if (Array.isArray(raw)) return raw as Array<{ name?: string; contact?: string; phone?: string; specialty?: string }>
   return []
 }
 
@@ -615,6 +615,34 @@ function prefillFromRequest(req: RequestRow) {
   createdSummary.value = null
   createError.value = ''
 
+  const reqBarbers = parseRequestedBarbers(req.requested_barbers)
+  const mappedBarbers: BatchBarberDraft[] = reqBarbers
+    .filter((b) => (b.name?.trim() || '') !== '' || (b.contact?.trim() || '') !== '')
+    .map((b) => {
+      const contact = b.contact?.trim() || ''
+      const isEmail = contact.includes('@')
+      return {
+        id: nextDraftBarberId++,
+        include: true,
+        full_name: b.name?.trim() || '',
+        email: isEmail ? contact.toLowerCase() : '',
+        phone: b.phone?.trim() || (isEmail ? '' : contact),
+        password: generatePassword(barberPassPrefix.value),
+        specialty: b.specialty?.trim() || '',
+      }
+    })
+
+  // Solicitação de novos barbeiros vinda diretamente da tela do Dono (/dono)
+  if (req.request_type === 'add_barbers') {
+    createMode.value = 'barber'
+    accountForm.role = 'barber'
+    accountForm.existing_owner_id = ''
+    accountForm.barbershop_id = req.barbershop_id || shops.value.find((s) => s.name.toLowerCase() === req.barbershop_name.toLowerCase())?.id || ''
+    accountForm.barbers = mappedBarbers
+    activeTab.value = 'create'
+    return
+  }
+
   const existingOwner = ownersList.value.find((o) => o.email.toLowerCase() === req.email.trim().toLowerCase())
   if (existingOwner) {
     createMode.value = 'existing_owner'
@@ -634,23 +662,7 @@ function prefillFromRequest(req: RequestRow) {
   accountForm.shop_city = req.address.split('—').pop()?.trim() || ''
   accountForm.shop_slug = buildSmartSlug(req.barbershop_name, accountForm.shop_city)
   accountForm.shop_whatsapp = req.phone
-
-  const reqBarbers = parseRequestedBarbers(req.requested_barbers)
-  accountForm.barbers = reqBarbers
-    .filter((b) => (b.name?.trim() || '') !== '' || (b.contact?.trim() || '') !== '')
-    .map((b) => {
-      const contact = b.contact?.trim() || ''
-      const isEmail = contact.includes('@')
-      return {
-        id: nextDraftBarberId++,
-        include: true,
-        full_name: b.name?.trim() || '',
-        email: isEmail ? contact.toLowerCase() : '',
-        phone: isEmail ? '' : contact,
-        password: generatePassword(barberPassPrefix.value),
-        specialty: '',
-      }
-    })
+  accountForm.barbers = mappedBarbers
 
   activeTab.value = 'create'
 }
@@ -846,7 +858,15 @@ async function handleCreateAccount() {
   createError.value = ''
   createdSummary.value = null
 
-  const includedBarbers = accountForm.role === 'owner' ? accountForm.barbers.filter((b) => b.include) : []
+  const isBatchBarbersOnly = createMode.value === 'barber' && accountForm.barbers.length > 0
+  const includedBarbers =
+    accountForm.role === 'owner' || isBatchBarbersOnly ? accountForm.barbers.filter((b) => b.include) : []
+
+  if (isBatchBarbersOnly && includedBarbers.length === 0) {
+    createError.value = 'Marque ao menos 1 barbeiro para criar o acesso.'
+    return
+  }
+
   for (const b of includedBarbers) {
     if (!b.full_name.trim() || !b.email.trim() || !b.email.includes('@')) {
       createError.value = `Preencha nome e um e-mail de login válido para o barbeiro "${b.full_name || 'sem nome'}" (ou desmarque a caixa dele para criar depois).`
@@ -856,6 +876,11 @@ async function handleCreateAccount() {
 
   if (createMode.value === 'existing_owner' && !accountForm.existing_owner_id) {
     createError.value = 'Selecione o dono já cadastrado para vincular esta nova unidade.'
+    return
+  }
+
+  if (createMode.value === 'barber' && !accountForm.barbershop_id) {
+    createError.value = 'Selecione a barbearia onde os barbeiros serão vinculados.'
     return
   }
 
@@ -876,7 +901,7 @@ async function handleCreateAccount() {
 
     if (createMode.value === 'existing_owner') {
       payload.existing_owner_id = accountForm.existing_owner_id
-    } else {
+    } else if (!isBatchBarbersOnly) {
       payload.full_name = accountForm.full_name
       payload.email = accountForm.email
       payload.password =
@@ -906,11 +931,21 @@ async function handleCreateAccount() {
 
     if (accountForm.role === 'barber') {
       payload.barbershop_id = accountForm.barbershop_id
-      payload.specialty = accountForm.specialty
+      if (isBatchBarbersOnly) {
+        payload.barbers = includedBarbers.map((b) => ({
+          full_name: b.full_name.trim(),
+          email: b.email.trim().toLowerCase(),
+          password: b.password.trim() || generatePassword(barberPassPrefix.value),
+          phone: b.phone.trim(),
+          specialty: b.specialty.trim(),
+        }))
+      } else {
+        payload.specialty = accountForm.specialty
+      }
     }
 
     const res = await $fetch<{
-      profile: ProfileRow
+      profile: ProfileRow | null
       barbershop: BarbershopRow | null
       mainCredential: CreatedCredential
       createdBarbers: CreatedCredential[]
@@ -940,11 +975,13 @@ async function handleCreateAccount() {
 
     const totalBarbers = res.createdBarbers?.length ?? 0
     notify(
-      res.mainCredential.existingLogin
-        ? `Nova unidade vinculada a ${res.profile.full_name}${totalBarbers > 0 ? ` (+ ${totalBarbers} barbeiro(s))` : ''}!`
-        : totalBarbers > 0
-          ? `${1 + totalBarbers} acessos criados e liberados com sucesso!`
-          : `Acesso criado (${res.profile.identification_code}) para ${res.profile.full_name}!`,
+      isBatchBarbersOnly
+        ? `${totalBarbers} barbeiro(s) criado(s) e vinculado(s) à ${res.barbershop?.name || 'barbearia'}!`
+        : res.mainCredential.existingLogin
+          ? `Nova unidade vinculada a ${res.profile?.full_name || res.barbershop?.name}${totalBarbers > 0 ? ` (+ ${totalBarbers} barbeiro(s))` : ''}!`
+          : totalBarbers > 0
+            ? `${1 + totalBarbers} acessos criados e liberados com sucesso!`
+            : `Acesso criado (${res.profile?.identification_code || ''}) para ${res.profile?.full_name || ''}!`,
     )
 
     Object.assign(accountForm, {
@@ -1238,6 +1275,9 @@ const currentSectionTitle = computed(() => {
                 <div>
                   <div class="tags-inline">
                     <span class="code-tag">{{ req.protocol_code }}</span>
+                    <span class="role-badge" :class="req.request_type === 'add_barbers' ? 'owner' : 'barber'">
+                      {{ req.request_type === 'add_barbers' ? 'Novos Barbeiros' : 'Nova Barbearia' }}
+                    </span>
                     <span class="time-tag"><Clock :size="11" /> {{ formatDateTime(req.created_at) }}</span>
                   </div>
                   <h3>{{ req.barbershop_name }}</h3>
@@ -1283,9 +1323,11 @@ const currentSectionTitle = computed(() => {
                   <UserPlus :size="14" />
                   <span>
                     {{
-                      parseRequestedBarbers(req.requested_barbers).length > 0
-                        ? 'Aprovar e Criar Acessos (+ Barbeiros)'
-                        : 'Aprovar e Criar Acesso'
+                      req.request_type === 'add_barbers'
+                        ? 'Aprovar e Criar Barbeiros'
+                        : parseRequestedBarbers(req.requested_barbers).length > 0
+                          ? 'Aprovar e Criar Acessos (+ Barbeiros)'
+                          : 'Aprovar e Criar Acesso'
                     }}
                   </span>
                 </button>
@@ -1752,8 +1794,8 @@ const currentSectionTitle = computed(() => {
               </div>
             </div>
 
-            <!-- Dados de login (apenas para Novo Dono ou Barbeiro avulso) -->
-            <div v-else class="inline-grid">
+            <!-- Dados de login (apenas para Novo Dono ou Barbeiro avulso individual) -->
+            <div v-else-if="!(createMode === 'barber' && accountForm.barbers.length > 0)" class="inline-grid">
               <label class="field">
                 <span>Nome completo *</span>
                 <input
@@ -1914,9 +1956,18 @@ const currentSectionTitle = computed(() => {
             </template>
 
             <div v-else class="sub-block">
-              <h4>Barbearia onde este barbeiro trabalha</h4>
+              <div class="sub-block-head">
+                <div>
+                  <h4>Barbearia onde {{ accountForm.barbers.length > 0 ? 'estes barbeiros trabalham' : 'este barbeiro trabalha' }}</h4>
+                </div>
+                <button type="button" class="act-btn gold" @click="addDraftBarber">
+                  <Plus :size="14" />
+                  <span>{{ accountForm.barbers.length > 0 ? 'Adicionar outro barbeiro' : 'Criar vários em lote' }}</span>
+                </button>
+              </div>
+
               <div class="inline-grid">
-                <label class="field">
+                <label class="field" :class="{ full: accountForm.barbers.length > 0 }">
                   <span>Selecione a barbearia *</span>
                   <select v-model="accountForm.barbershop_id" required>
                     <option value="" disabled>Escolha a unidade...</option>
@@ -1925,10 +1976,68 @@ const currentSectionTitle = computed(() => {
                     </option>
                   </select>
                 </label>
-                <label class="field">
+                <label v-if="accountForm.barbers.length === 0" class="field">
                   <span>Especialidade (opcional)</span>
                   <input v-model="accountForm.specialty" type="text" placeholder="Ex.: Degradê e Navalha" />
                 </label>
+              </div>
+
+              <div v-if="accountForm.barbers.length > 0" class="batch-barbers">
+                <div
+                  v-for="(barber, idx) in accountForm.barbers"
+                  :key="barber.id"
+                  class="batch-barber-card"
+                  :class="{ muted: !barber.include }"
+                >
+                  <div class="batch-barber-top">
+                    <label class="check-label">
+                      <input v-model="barber.include" type="checkbox" />
+                      <span>Barbeiro #{{ idx + 1 }} — liberar acesso nesta unidade</span>
+                    </label>
+                    <button
+                      type="button"
+                      class="remove-mini"
+                      aria-label="Remover barbeiro"
+                      @click="removeDraftBarber(barber.id)"
+                    >
+                      <Trash2 :size="14" />
+                    </button>
+                  </div>
+
+                  <div class="inline-grid">
+                    <label class="field">
+                      <span>Nome do barbeiro *</span>
+                      <input v-model="barber.full_name" type="text" :disabled="!barber.include" placeholder="Ex.: Lucas Mendes" />
+                    </label>
+                    <label class="field">
+                      <span>E-mail de login do barbeiro *</span>
+                      <input v-model="barber.email" type="email" :disabled="!barber.include" placeholder="Informe o e-mail de acesso" />
+                    </label>
+                    <label class="field">
+                      <span>Telefone / WhatsApp</span>
+                      <input v-model="barber.phone" type="tel" :disabled="!barber.include" placeholder="(19) 99999-9999" />
+                    </label>
+                    <label class="field">
+                      <span>Especialidade</span>
+                      <input v-model="barber.specialty" type="text" :disabled="!barber.include" placeholder="Ex.: Degradê e Navalha" />
+                    </label>
+                    <label class="field full">
+                      <span>Senha gerada pelo sistema *</span>
+                      <div class="pass-gen-row">
+                        <input v-model="barber.password" type="text" minlength="6" :disabled="!barber.include" />
+                        <button
+                          type="button"
+                          class="gen-btn"
+                          :disabled="!barber.include"
+                          title="Gerar nova senha"
+                          @click="regenerateBarberPassword(barber)"
+                        >
+                          <Dices :size="15" />
+                        </button>
+                      </div>
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1941,13 +2050,15 @@ const currentSectionTitle = computed(() => {
                   {{
                     creatingAccount
                       ? 'Salvando...'
-                      : createMode === 'existing_owner'
-                        ? accountForm.barbers.some((b) => b.include)
-                          ? 'Vincular Nova Unidade + Criar Barbeiros'
-                          : 'Vincular Nova Unidade ao Dono'
-                        : accountForm.role === 'owner' && accountForm.barbers.some((b) => b.include)
-                          ? 'Criar e Liberar Dono + Barbeiros'
-                          : 'Criar e Liberar Acesso'
+                      : createMode === 'barber' && accountForm.barbers.length > 0
+                        ? `Criar e Vincular ${accountForm.barbers.filter((b) => b.include).length} Barbeiro(s)`
+                        : createMode === 'existing_owner'
+                          ? accountForm.barbers.some((b) => b.include)
+                            ? 'Vincular Nova Unidade + Criar Barbeiros'
+                            : 'Vincular Nova Unidade ao Dono'
+                          : accountForm.role === 'owner' && accountForm.barbers.some((b) => b.include)
+                            ? 'Criar e Liberar Dono + Barbeiros'
+                            : 'Criar e Liberar Acesso'
                   }}
                 </span>
               </button>

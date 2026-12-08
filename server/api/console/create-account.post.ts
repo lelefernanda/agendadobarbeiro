@@ -65,6 +65,131 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Perfil inválido.' })
   }
 
+  // Caso C: Lote de barbeiros solicitados para uma barbearia JÁ existente
+  if (body.role === 'barber' && body.barbershop_id && Array.isArray(body.barbers) && body.barbers.length > 0) {
+    const { data: targetShop, error: shopFindErr } = await adminClient
+      .from('barbershops')
+      .select('*')
+      .eq('id', body.barbershop_id)
+      .maybeSingle()
+
+    if (shopFindErr || !targetShop) {
+      throw createError({ statusCode: 404, statusMessage: 'Barbearia de destino não encontrada.' })
+    }
+
+    const { data: ownerProf } = await adminClient
+      .from('profiles')
+      .select('*')
+      .eq('id', targetShop.owner_id)
+      .maybeSingle()
+
+    const createdBarbers: CreatedCredential[] = []
+    const failedBarbers: FailedBarber[] = []
+
+    for (const item of body.barbers) {
+      const bName = item.full_name?.trim() || ''
+      const bEmail = item.email?.trim().toLowerCase() || ''
+      if (!bName || !bEmail) continue
+
+      const bPassword = item.password?.trim() || generateSystemPassword('BAR')
+      if (bPassword.length < 6) {
+        failedBarbers.push({ full_name: bName, email: bEmail, reason: 'Senha com menos de 6 caracteres.' })
+        continue
+      }
+
+      const { data: bAuth, error: bAuthErr } = await adminClient.auth.admin.createUser({
+        email: bEmail,
+        password: bPassword,
+        email_confirm: true,
+      })
+
+      if (bAuthErr || !bAuth.user) {
+        failedBarbers.push({
+          full_name: bName,
+          email: bEmail,
+          reason: bAuthErr?.message || 'Erro ao criar login do barbeiro.',
+        })
+        continue
+      }
+
+      const bUserId = bAuth.user.id
+      const { data: bProf, error: bProfErr } = await adminClient
+        .from('profiles')
+        .insert({
+          id: bUserId,
+          role: 'barber',
+          full_name: bName,
+          email: bEmail,
+          phone: item.phone?.trim() || null,
+          access_status: 'active',
+        })
+        .select('*')
+        .single()
+
+      if (bProfErr || !bProf) {
+        await adminClient.auth.admin.deleteUser(bUserId)
+        failedBarbers.push({
+          full_name: bName,
+          email: bEmail,
+          reason: bProfErr?.message || 'Erro ao salvar perfil do barbeiro.',
+        })
+        continue
+      }
+
+      const { error: bLinkErr } = await adminClient.from('barbershop_barbers').insert({
+        barbershop_id: targetShop.id,
+        barber_id: bUserId,
+        display_name: bName,
+        specialty: item.specialty?.trim() || null,
+        access_status: 'active',
+      })
+
+      if (bLinkErr) {
+        failedBarbers.push({
+          full_name: bName,
+          email: bEmail,
+          reason: `Login criado, mas erro ao vincular à barbearia: ${bLinkErr.message}`,
+        })
+        continue
+      }
+
+      createdBarbers.push({
+        role: 'barber',
+        full_name: bProf.full_name,
+        email: bProf.email,
+        password: bPassword,
+        phone: bProf.phone,
+        identification_code: bProf.identification_code,
+      })
+    }
+
+    if (createdBarbers.length === 0 && failedBarbers.length > 0) {
+      throw createError({
+        statusCode: 400,
+        statusMessage: failedBarbers[0]?.reason || 'Não foi possível criar os barbeiros.',
+      })
+    }
+
+    const ownerFallback: CreatedCredential = {
+      role: 'owner',
+      full_name: ownerProf?.full_name || targetShop.name,
+      email: ownerProf?.email || targetShop.email || '',
+      password: '',
+      existingLogin: true,
+      phone: ownerProf?.phone || targetShop.phone_whatsapp,
+      identification_code: ownerProf?.identification_code || targetShop.identification_code,
+    }
+
+    return {
+      profile: ownerProf ?? null,
+      barbershop: targetShop,
+      barberLink: null,
+      mainCredential: ownerFallback,
+      createdBarbers,
+      failedBarbers,
+    }
+  }
+
   let newUserId = ''
   let newProfile: Database['public']['Tables']['profiles']['Row']
   let mainCredential: CreatedCredential

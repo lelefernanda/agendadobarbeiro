@@ -17,6 +17,7 @@ export type Database = {
       access_requests: {
         Row: {
           address: string
+          barbershop_id: string | null
           barbershop_name: string
           created_at: string
           email: string
@@ -25,6 +26,7 @@ export type Database = {
           owner_name: string
           phone: string
           protocol_code: string
+          request_type: string
           requested_barbers: NonNullable<Json>
           status: Database["public"]["Enums"]["request_status"]
           updated_at: string
@@ -32,6 +34,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           address: string
+          barbershop_id?: string | null
           barbershop_name: string
           created_at?: string
           email: string
@@ -40,12 +43,14 @@ export type Database = {
           owner_name: string
           phone: string
           protocol_code: string
+          request_type?: string
           requested_barbers?: NonNullable<Json>
           status?: Database["public"]["Enums"]["request_status"]
           updated_at?: string
         }
         Update: {
           address?: string
+          barbershop_id?: string | null
           barbershop_name?: string
           created_at?: string
           email?: string
@@ -54,11 +59,20 @@ export type Database = {
           owner_name?: string
           phone?: string
           protocol_code?: string
+          request_type?: string
           requested_barbers?: NonNullable<Json>
           status?: Database["public"]["Enums"]["request_status"]
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "access_requests_barbershop_id_fkey"
+            columns: ["barbershop_id"]
+            isOneToOne: false
+            referencedRelation: "barbershops"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       appointments: {
         Row: {

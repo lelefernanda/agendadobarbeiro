@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
+import OwnerRequestBarberModal from '~/components/owner/OwnerRequestBarberModal.vue'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
 
@@ -23,7 +24,6 @@ type BarberLinkRow = Database['public']['Tables']['barbershop_barbers']['Row']
 type ProfileRow = Database['public']['Tables']['profiles']['Row']
 type AppointmentRow = Database['public']['Tables']['appointments']['Row']
 
-const SUPPORT_WHATSAPP = '5519982659293'
 const PAGE_SIZE = 10
 
 const props = defineProps<{
@@ -53,6 +53,7 @@ const dayFilter = ref<'all' | number>('all')
 const sortBy = ref<'name' | 'appointments' | 'revenue'>('name')
 const viewMode = ref<'table' | 'cards'>('table')
 const currentPage = ref(1)
+const requestModalOpen = ref(false)
 
 const editingBarber = ref<BarberLinkRow | null>(null)
 const savingSchedule = ref(false)
@@ -201,13 +202,6 @@ function waDirect(phone: string, text = ''): string {
   const withCountry = digits.startsWith('55') ? digits : `55${digits}`
   return text ? `https://wa.me/${withCountry}?text=${encodeURIComponent(text)}` : `https://wa.me/${withCountry}`
 }
-
-const requestNewBarberSupportUrl = computed(() =>
-  waDirect(
-    SUPPORT_WHATSAPP,
-    `Olá! Sou da ${props.shop.name} (${props.shop.identification_code} · ${props.shop.city}) e gostaria de solicitar o cadastro ou bloqueio de um barbeiro na minha equipe.`,
-  ),
-)
 </script>
 
 <template>
@@ -263,10 +257,10 @@ const requestNewBarberSupportUrl = computed(() =>
             </button>
           </div>
 
-          <a :href="requestNewBarberSupportUrl" target="_blank" rel="noopener noreferrer" class="pill-primary sm">
+          <button type="button" class="pill-primary sm" @click="requestModalOpen = true">
             <UserPlus :size="14" />
             <span>Solicitar Barbeiro</span>
-          </a>
+          </button>
         </div>
       </div>
 
@@ -479,6 +473,13 @@ const requestNewBarberSupportUrl = computed(() =>
         </div>
       </div>
     </Teleport>
+    <!-- Modal interno de Solicitação de Novos Barbeiros (envia direto para aprovação) -->
+    <OwnerRequestBarberModal
+      :open="requestModalOpen"
+      :shop="shop"
+      @close="requestModalOpen = false"
+      @submitted="(code) => emit('changed', `Solicitação ${code} enviada com sucesso!`)"
+    />
   </div>
 </template>
 

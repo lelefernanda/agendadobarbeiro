@@ -266,7 +266,9 @@ const shopPerformanceRows = computed(() => {
           <div v-else class="queue-list">
             <div v-for="req in pendingRequests.slice(0, 4)" :key="req.id" class="queue-item">
               <div class="queue-info">
-                <span class="code-tag">{{ req.protocol_code }} · {{ formatDateTime(req.created_at) }}</span>
+                <span class="code-tag">
+                  {{ req.request_type === 'add_barbers' ? 'NOVOS BARBEIROS · ' : '' }}{{ req.protocol_code }} · {{ formatDateTime(req.created_at) }}
+                </span>
                 <strong>{{ req.barbershop_name }}</strong>
                 <small>
                   {{ req.owner_name }} · {{ parseRequestedBarbersCount(req.requested_barbers) }} barbeiro(s)
