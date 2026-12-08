@@ -4,6 +4,15 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from '~/composables/useI18n'
 import { useSupabase } from '~/composables/useSupabase'
 
+const props = withDefaults(
+  defineProps<{
+    flat?: boolean
+  }>(),
+  {
+    flat: false,
+  },
+)
+
 // WhatsApp comercial configurado
 const SUPPORT_WHATSAPP_NUMBER = '5519982659293'
 
@@ -129,7 +138,7 @@ async function copyId() {
 </script>
 
 <template>
-  <div class="request-panel">
+  <div class="request-panel" :class="{ 'is-flat': props.flat }">
     <form v-if="!submitted" class="form-grid" @submit.prevent="handleSubmit">
       <label class="field">
         <span>{{ t.form.nameLabel }}</span>
@@ -283,11 +292,11 @@ async function copyId() {
   position: relative;
   min-width: 0;
   width: 100%;
-  padding: clamp(1.15rem, 3vw, 2.25rem);
+  padding: clamp(1.35rem, 3vw, 2.25rem);
   border-radius: 18px;
-  background: rgba(10, 10, 14, 0.9);
-  border: 1px solid rgba(201, 162, 77, 0.28);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.52);
+  background: #13141a;
+  border: 1px solid rgba(212, 173, 85, 0.34);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
   overflow: hidden;
 }
 
@@ -301,10 +310,23 @@ async function copyId() {
   background: linear-gradient(90deg, transparent, rgba(235, 203, 128, 0.7), transparent);
 }
 
+.request-panel.is-flat {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.request-panel.is-flat::before {
+  display: none;
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1.05rem;
+  gap: 1.15rem;
 }
 
 @media (min-width: 640px) {
@@ -331,15 +353,15 @@ async function copyId() {
 .field input,
 .barber-input-row input {
   width: 100%;
-  padding: 0.74rem 0.88rem;
+  padding: 0.78rem 0.92rem;
   border-radius: 10px;
-  border: 1px solid var(--line-strong);
-  background: rgba(4, 4, 6, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0a0b0f;
   color: var(--ink);
   font-family: inherit;
   font-size: 0.88rem;
   outline: none;
-  transition: border-color 0.2s ease;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
 .field input::placeholder,
@@ -353,13 +375,12 @@ async function copyId() {
 }
 
 .barbers-block {
-  padding: 1rem;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid var(--line);
+  margin-top: 0.25rem;
+  padding-top: 1.15rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 0.95rem;
 }
 
 .barbers-head {
