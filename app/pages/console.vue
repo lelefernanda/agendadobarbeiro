@@ -19,6 +19,7 @@ import {
   Plus,
   Save,
   Search,
+  Settings,
   ShieldBan,
   Store,
   Trash2,
@@ -28,6 +29,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import MasterSettingsSection from '~/components/console/MasterSettingsSection.vue'
 import OverviewSection from '~/components/console/OverviewSection.vue'
 import ShopInspectorModal from '~/components/console/ShopInspectorModal.vue'
 import { useAuth } from '~/composables/useAuth'
@@ -43,8 +45,9 @@ type ServiceRow = Database['public']['Tables']['services']['Row']
 type ClientRow = Database['public']['Tables']['clients']['Row']
 type AppointmentRow = Database['public']['Tables']['appointments']['Row']
 type CashRow = Database['public']['Tables']['cash_transactions']['Row']
+type PlatformSettingsRow = Database['public']['Tables']['platform_settings']['Row']
 
-type ConsoleTab = 'overview' | 'requests' | 'shops' | 'users' | 'create'
+type ConsoleTab = 'overview' | 'requests' | 'shops' | 'users' | 'create' | 'settings'
 
 interface BatchBarberDraft {
   id: number
@@ -114,6 +117,10 @@ const services = ref<ServiceRow[]>([])
 const clients = ref<ClientRow[]>([])
 const appointments = ref<AppointmentRow[]>([])
 const cashTransactions = ref<CashRow[]>([])
+const platformSettings = ref<PlatformSettingsRow | null>(null)
+
+const ownerPassPrefix = computed(() => platformSettings.value?.owner_password_prefix || 'BRB')
+const barberPassPrefix = computed(() => platformSettings.value?.barber_password_prefix || 'BAR')
 
 // Filtros
 const requestSearch = ref('')
@@ -251,7 +258,7 @@ function parseRequestedBarbers(raw: unknown): Array<{ name?: string; contact?: s
 
 function switchCreateRole(role: 'owner' | 'barber') {
   accountForm.role = role
-  accountForm.password = generatePassword(role === 'owner' ? 'BRB' : 'BAR')
+  accountForm.password = generatePassword(role === 'owner' ? ownerPassPrefix.value : barberPassPrefix.value)
   createError.value = ''
 }
 
@@ -262,7 +269,7 @@ function addDraftBarber() {
     full_name: '',
     email: '',
     phone: '',
-    password: generatePassword('BAR'),
+    password: generatePassword(barberPassPrefix.value),
     specialty: '',
   })
 }
@@ -272,11 +279,11 @@ function removeDraftBarber(id: number) {
 }
 
 function regenerateMainPassword() {
-  accountForm.password = generatePassword(accountForm.role === 'owner' ? 'BRB' : 'BAR')
+  accountForm.password = generatePassword(accountForm.role === 'owner' ? ownerPassPrefix.value : barberPassPrefix.value)
 }
 
 function regenerateBarberPassword(barber: BatchBarberDraft) {
-  barber.password = generatePassword('BAR')
+  barber.password = generatePassword(barberPassPrefix.value)
 }
 
 async function fetchAll(silent = false) {
@@ -285,7 +292,7 @@ async function fetchAll(silent = false) {
   if (!silent) initialLoading.value = true
   try {
     const supabase = useSupabase()
-    const [reqRes, shopRes, profRes, linkRes, srvRes, cliRes, apptRes, cashRes] = await Promise.all([
+    const [reqRes, shopRes, profRes, linkRes, srvRes, cliRes, apptRes, cashRes, setRes] = await Promise.all([
       supabase.from('access_requests').select('*').order('created_at', { ascending: false }),
       supabase.from('barbershops').select('*').order('created_at', { ascending: false }),
       supabase.from('profiles').select('*').neq('role', 'master').order('created_at', { ascending: false }),
@@ -294,6 +301,7 @@ async function fetchAll(silent = false) {
       supabase.from('clients').select('*').order('created_at', { ascending: false }),
       supabase.from('appointments').select('*').order('scheduled_at', { ascending: false }),
       supabase.from('cash_transactions').select('*').order('occurred_at', { ascending: false }),
+      supabase.from('platform_settings').select('*').eq('id', 1).maybeSingle(),
     ])
 
     requests.value = reqRes.data ?? []
@@ -304,6 +312,7 @@ async function fetchAll(silent = false) {
     clients.value = cliRes.data ?? []
     appointments.value = apptRes.data ?? []
     cashTransactions.value = cashRes.data ?? []
+    if (setRes.data) platformSettings.value = setRes.data
 
     // Inicializa rascunhos de notas privadas sem sobrescrever o que estiver sendo editado
     for (const r of requests.value) {
@@ -505,7 +514,7 @@ function prefillFromRequest(req: RequestRow) {
   accountForm.full_name = req.owner_name
   accountForm.email = req.email
   accountForm.phone = req.phone
-  accountForm.password = generatePassword('BRB')
+  accountForm.password = generatePassword(ownerPassPrefix.value)
   accountForm.shop_name = req.barbershop_name
   accountForm.shop_slug = slugify(req.barbershop_name)
   accountForm.shop_address = req.address
@@ -524,7 +533,7 @@ function prefillFromRequest(req: RequestRow) {
         full_name: b.name?.trim() || '',
         email: isEmail ? contact.toLowerCase() : '',
         phone: isEmail ? '' : contact,
-        password: generatePassword('BAR'),
+        password: generatePassword(barberPassPrefix.value),
         specialty: '',
       }
     })
@@ -601,7 +610,7 @@ async function updateUserStatus(user: ProfileRow, nextStatus: AccessStatus) {
 // Modal de Troca de Senha pelo Master
 function openResetPasswordModal(user: ProfileRow) {
   resetModalUser.value = user
-  resetNewPassword.value = generatePassword(user.role === 'owner' ? 'BRB' : 'BAR')
+  resetNewPassword.value = generatePassword(user.role === 'owner' ? ownerPassPrefix.value : barberPassPrefix.value)
   resetError.value = ''
   resetConfirmedPassword.value = ''
   copiedResetMsg.value = false
@@ -668,7 +677,8 @@ const resetDeliveryText = computed(() => {
     `E-mail: ${resetModalUser.value.email}`,
     `Nova senha: ${resetConfirmedPassword.value}`,
     '',
-    'Sempre que precisar alterar sua senha novamente, basta nos avisar.',
+    platformSettings.value?.credentials_footer_note ||
+      'Sempre que precisar alterar sua senha novamente, basta nos avisar.',
   ].join('\n')
 })
 
@@ -868,7 +878,11 @@ const credentialsDeliveryText = computed(() => {
     })
   }
 
-  lines.push('', 'Se precisar trocar alguma senha no futuro, basta me avisar que eu atualizo na hora.')
+  lines.push(
+    '',
+    platformSettings.value?.credentials_footer_note ||
+      'Se precisar trocar alguma senha no futuro, basta me avisar que eu atualizo na hora.',
+  )
   return lines.join('\n')
 })
 
@@ -905,6 +919,7 @@ const currentSectionTitle = computed(() => {
   if (activeTab.value === 'requests') return { title: 'Solicitações de Acesso', sub: 'Pedidos recebidos pela página inicial com anotações privadas e aprovação em lote' }
   if (activeTab.value === 'shops') return { title: 'Gestão de Barbearias', sub: 'Todas as unidades cadastradas, faturamento, equipe e Raio-X individual' }
   if (activeTab.value === 'users') return { title: 'Donos & Barbeiros', sub: 'Controle de acessos, agendas vinculadas, bloqueios e troca de senhas' }
+  if (activeTab.value === 'settings') return { title: 'Configurações', sub: 'Seu perfil, foto, segurança da conta e preferências globais da plataforma' }
   return { title: 'Liberar Novo Acesso', sub: 'Crie dono, barbearia e toda a equipe de barbeiros com senhas geradas automaticamente' }
 })
 </script>
@@ -950,16 +965,23 @@ const currentSectionTitle = computed(() => {
           <UserPlus :size="16" />
           <span>Novo Acesso</span>
         </button>
+        <button type="button" :class="{ active: activeTab === 'settings' }" @click="activeTab = 'settings'">
+          <Settings :size="16" />
+          <span>Configurações</span>
+        </button>
       </nav>
 
       <div class="sb-footer">
-        <div class="master-me">
-          <span class="avatar-circle">{{ initialsOf(profile?.full_name || 'M') }}</span>
+        <button type="button" class="master-me" title="Abrir configurações do perfil" @click="activeTab = 'settings'">
+          <span class="avatar-circle">
+            <img v-if="profile?.avatar_url" :src="profile.avatar_url" :alt="profile.full_name" class="avatar-img-fill" />
+            <template v-else>{{ initialsOf(profile?.full_name || 'M') }}</template>
+          </span>
           <div class="me-meta">
             <strong>{{ profile?.full_name }}</strong>
-            <small>{{ profile?.identification_code }}</small>
+            <small>{{ profile?.bio || profile?.identification_code }}</small>
           </div>
-        </div>
+        </button>
         <button type="button" class="signout-btn" @click="signOut">
           <LogOut :size="15" />
           <span>Sair</span>
@@ -1000,6 +1022,9 @@ const currentSectionTitle = computed(() => {
           </button>
           <button type="button" :class="{ active: activeTab === 'create' }" @click="activeTab = 'create'">
             <UserPlus :size="14" /> Novo Acesso
+          </button>
+          <button type="button" :class="{ active: activeTab === 'settings' }" @click="activeTab = 'settings'">
+            <Settings :size="14" /> Configurações
           </button>
         </nav>
       </header>
@@ -1312,7 +1337,10 @@ const currentSectionTitle = computed(() => {
             <article v-for="u in filteredUsers" :key="u.id" class="row-card">
               <div class="row-top">
                 <div class="user-head">
-                  <span class="avatar-circle" :class="u.role">{{ initialsOf(u.full_name) }}</span>
+                  <span class="avatar-circle" :class="u.role">
+                    <img v-if="u.avatar_url" :src="u.avatar_url" :alt="u.full_name" class="avatar-img-fill" />
+                    <template v-else>{{ initialsOf(u.full_name) }}</template>
+                  </span>
                   <div>
                     <div class="tags-inline">
                       <span class="code-tag">{{ u.identification_code }}</span>
@@ -1390,6 +1418,19 @@ const currentSectionTitle = computed(() => {
             </article>
           </div>
         </section>
+
+        <!-- ABA 5: CONFIGURAÇÕES (PERFIL + FOTO + SENHA + PLATAFORMA) -->
+        <MasterSettingsSection
+          v-else-if="activeTab === 'settings'"
+          :settings="platformSettings"
+          @profile-updated="notify('Seu perfil foi atualizado!')"
+          @settings-updated="
+            (next) => {
+              platformSettings = next
+              notify('Preferências da plataforma salvas!')
+            }
+          "
+        />
 
         <!-- ABA 4: CRIAR NOVO ACESSO -->
         <section v-else class="panel-box">
@@ -1910,13 +1951,28 @@ const currentSectionTitle = computed(() => {
   display: flex;
   align-items: center;
   gap: 0.65rem;
-  padding: 0 0.25rem;
+  width: 100%;
+  padding: 0.4rem 0.45rem;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.master-me:hover {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(212, 173, 85, 0.28);
 }
 
 .avatar-circle {
   width: 36px;
   height: 36px;
   border-radius: 999px;
+  overflow: hidden;
   background: rgba(212, 173, 85, 0.16);
   border: 1px solid rgba(212, 173, 85, 0.45);
   color: var(--gold-light);
@@ -1925,6 +1981,13 @@ const currentSectionTitle = computed(() => {
   font-size: 0.76rem;
   font-weight: 700;
   flex-shrink: 0;
+}
+
+.avatar-img-fill {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .avatar-circle.barber {

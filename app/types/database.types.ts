@@ -378,10 +378,45 @@ export type Database = {
           },
         ]
       }
+      platform_settings: {
+        Row: {
+          barber_password_prefix: string
+          commercial_whatsapp: string
+          credentials_footer_note: string
+          id: number
+          owner_password_prefix: string
+          platform_name: string
+          support_email: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          barber_password_prefix?: string
+          commercial_whatsapp?: string
+          credentials_footer_note?: string
+          id?: number
+          owner_password_prefix?: string
+          platform_name?: string
+          support_email?: string
+          updated_at?: string
+        }
+        Update: {
+          barber_password_prefix?: string
+          commercial_whatsapp?: string
+          credentials_footer_note?: string
+          id?: number
+          owner_password_prefix?: string
+          platform_name?: string
+          support_email?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       profiles: {
         Row: {
           access_status: Database["public"]["Enums"]["access_status"]
           avatar_url: string | null
+          bio: string | null
           block_reason: string | null
           created_at: string
           email: string
@@ -396,6 +431,7 @@ export type Database = {
         Insert: {
           access_status?: Database["public"]["Enums"]["access_status"]
           avatar_url?: string | null
+          bio?: string | null
           block_reason?: string | null
           created_at?: string
           email: string
@@ -409,6 +445,7 @@ export type Database = {
         Update: {
           access_status?: Database["public"]["Enums"]["access_status"]
           avatar_url?: string | null
+          bio?: string | null
           block_reason?: string | null
           created_at?: string
           email?: string
