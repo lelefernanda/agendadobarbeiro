@@ -658,12 +658,15 @@ function triggerBookingDemo() {
 
 .unit-pills {
   display: flex;
-  gap: 0.4rem;
+  gap: 0.45rem;
   flex-wrap: wrap;
+  width: 100%;
 }
 
 .mini-pill {
-  padding: 0.4rem 0.75rem;
+  flex: 1 1 auto;
+  text-align: center;
+  padding: 0.44rem 0.75rem;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: transparent;
@@ -673,6 +676,15 @@ function triggerBookingDemo() {
   font-weight: 600;
   cursor: pointer;
   transition: all 0.2s ease;
+}
+
+@media (min-width: 540px) {
+  .unit-pills {
+    width: auto;
+  }
+  .mini-pill {
+    flex: 0 0 auto;
+  }
 }
 
 .mini-pill.active {
@@ -759,12 +771,14 @@ function triggerBookingDemo() {
   font-size: 0.68rem;
   color: var(--ink-muted);
   margin-bottom: 0.3rem;
+  white-space: nowrap;
 }
 
 .cash-val {
   display: block;
-  font-size: 0.94rem;
+  font-size: clamp(0.84rem, 3.6vw, 0.96rem);
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .cash-val.in {
