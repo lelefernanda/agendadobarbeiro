@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import {
   Building2,
+  Check,
   CheckCircle2,
   Copy,
+  Dices,
   Inbox,
+  KeyRound,
   Loader2,
   LogOut,
+  Mail,
   MessageCircle,
   PauseCircle,
   Plus,
@@ -13,8 +17,10 @@ import {
   Search,
   ShieldBan,
   Store,
+  Trash2,
   UserPlus,
   Users,
+  X,
 } from 'lucide-vue-next'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useAuth } from '~/composables/useAuth'
@@ -26,6 +32,58 @@ type RequestRow = Database['public']['Tables']['access_requests']['Row']
 type ProfileRow = Database['public']['Tables']['profiles']['Row']
 type BarbershopRow = Database['public']['Tables']['barbershops']['Row']
 type BarberLinkRow = Database['public']['Tables']['barbershop_barbers']['Row']
+
+interface BatchBarberDraft {
+  id: number
+  include: boolean
+  full_name: string
+  email: string
+  phone: string
+  password: string
+  specialty: string
+}
+
+interface CreatedCredential {
+  role: 'owner' | 'barber'
+  full_name: string
+  email: string
+  password: string
+  phone: string | null
+  identification_code: string
+}
+
+interface FailedBarber {
+  full_name: string
+  email: string
+  reason: string
+}
+
+interface CreatedSummary {
+  barbershop: BarbershopRow | null
+  mainCredential: CreatedCredential
+  createdBarbers: CreatedCredential[]
+  failedBarbers: FailedBarber[]
+}
+
+const PASS_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
+const PASS_DIGITS = '23456789'
+
+function generatePassword(prefix = 'BRB'): string {
+  const randomIdx = (max: number) => {
+    if (import.meta.client && window.crypto?.getRandomValues) {
+      const arr = new Uint32Array(1)
+      window.crypto.getRandomValues(arr)
+      return (arr[0] ?? 0) % max
+    }
+    return Math.floor(Math.random() * max)
+  }
+  const digits = Array.from({ length: 4 }, () => PASS_DIGITS[randomIdx(PASS_DIGITS.length)]).join('')
+  const tail =
+    PASS_LETTERS[randomIdx(PASS_LETTERS.length)] +
+    PASS_DIGITS[randomIdx(PASS_DIGITS.length)] +
+    PASS_LETTERS[randomIdx(PASS_LETTERS.length)]
+  return `${prefix}-${digits}-${tail}`
+}
 
 const { profile, resolveSessionContext, signOut } = useAuth()
 
@@ -47,6 +105,8 @@ const userStatusFilter = ref<'all' | AccessStatus>('all')
 
 const toastMsg = ref('')
 const copiedSlug = ref('')
+const copiedCredentials = ref(false)
+const copiedResetMsg = ref(false)
 
 // Formulário de nova unidade para dono já existente
 const showAddShopForm = ref(false)
@@ -61,16 +121,19 @@ const newShopForm = reactive({
   email: '',
 })
 
-// Formulário de novo login (Dono + Barbearia OU Barbeiro)
+// Formulário de novo login (Dono + Barbearia + Barbeiros OU Barbeiro avulso)
 const creatingAccount = ref(false)
 const createError = ref('')
-const createSuccess = ref('')
+const createdSummary = ref<CreatedSummary | null>(null)
 const activeRequestIdForCreation = ref<string | null>(null)
+const activeRequestProtocol = ref<string | null>(null)
+let nextDraftBarberId = 1
+
 const accountForm = reactive({
   role: 'owner' as 'owner' | 'barber',
   full_name: '',
   email: '',
-  password: '',
+  password: generatePassword('BRB'),
   phone: '',
   barbershop_id: '',
   specialty: '',
@@ -79,13 +142,21 @@ const accountForm = reactive({
   shop_city: '',
   shop_address: '',
   shop_whatsapp: '',
+  barbers: [] as BatchBarberDraft[],
 })
+
+// Modal de troca de senha (controlada exclusivamente pelo Master)
+const resetModalUser = ref<ProfileRow | null>(null)
+const resetNewPassword = ref('')
+const resettingPassword = ref(false)
+const resetError = ref('')
+const resetConfirmedPassword = ref('')
 
 function notify(msg: string) {
   toastMsg.value = msg
   setTimeout(() => {
     if (toastMsg.value === msg) toastMsg.value = ''
-  }, 3500)
+  }, 4000)
 }
 
 function slugify(val: string): string {
@@ -107,6 +178,36 @@ function statusLabel(status: AccessStatus): string {
 function parseRequestedBarbers(raw: unknown): Array<{ name?: string; contact?: string }> {
   if (Array.isArray(raw)) return raw as Array<{ name?: string; contact?: string }>
   return []
+}
+
+function switchCreateRole(role: 'owner' | 'barber') {
+  accountForm.role = role
+  accountForm.password = generatePassword(role === 'owner' ? 'BRB' : 'BAR')
+  createError.value = ''
+}
+
+function addDraftBarber() {
+  accountForm.barbers.push({
+    id: nextDraftBarberId++,
+    include: true,
+    full_name: '',
+    email: '',
+    phone: '',
+    password: generatePassword('BAR'),
+    specialty: '',
+  })
+}
+
+function removeDraftBarber(id: number) {
+  accountForm.barbers = accountForm.barbers.filter((b) => b.id !== id)
+}
+
+function regenerateMainPassword() {
+  accountForm.password = generatePassword(accountForm.role === 'owner' ? 'BRB' : 'BAR')
+}
+
+function regenerateBarberPassword(barber: BatchBarberDraft) {
+  barber.password = generatePassword('BAR')
 }
 
 async function fetchAll() {
@@ -214,16 +315,39 @@ async function setRequestStatus(req: RequestRow, status: 'approved' | 'rejected'
 
 function prefillFromRequest(req: RequestRow) {
   activeRequestIdForCreation.value = req.id
+  activeRequestProtocol.value = req.protocol_code
+  createdSummary.value = null
+  createError.value = ''
+
   accountForm.role = 'owner'
   accountForm.full_name = req.owner_name
   accountForm.email = req.email
   accountForm.phone = req.phone
-  accountForm.password = ''
+  accountForm.password = generatePassword('BRB')
   accountForm.shop_name = req.barbershop_name
   accountForm.shop_slug = slugify(req.barbershop_name)
   accountForm.shop_address = req.address
   accountForm.shop_city = req.address.split('—').pop()?.trim() || ''
   accountForm.shop_whatsapp = req.phone
+
+  // Puxa automaticamente todos os barbeiros enviados pelo dono na solicitação
+  const reqBarbers = parseRequestedBarbers(req.requested_barbers)
+  accountForm.barbers = reqBarbers
+    .filter((b) => (b.name?.trim() || '') !== '' || (b.contact?.trim() || '') !== '')
+    .map((b) => {
+      const contact = b.contact?.trim() || ''
+      const isEmail = contact.includes('@')
+      return {
+        id: nextDraftBarberId++,
+        include: true,
+        full_name: b.name?.trim() || '',
+        email: isEmail ? contact.toLowerCase() : '',
+        phone: isEmail ? '' : contact,
+        password: generatePassword('BAR'),
+        specialty: '',
+      }
+    })
+
   activeTab.value = 'create'
 }
 
@@ -276,7 +400,6 @@ async function updateUserStatus(user: ProfileRow, nextStatus: AccessStatus) {
     user.access_status = nextStatus
     user.block_reason = reason
 
-    // Se for barbeiro, sincroniza o status do vínculo da unidade também
     if (user.role === 'barber') {
       await supabase
         .from('barbershop_barbers')
@@ -292,6 +415,89 @@ async function updateUserStatus(user: ProfileRow, nextStatus: AccessStatus) {
 
     notify(`${user.full_name}: ${statusLabel(nextStatus)}.`)
   }
+}
+
+// Modal de Troca de Senha pelo Master
+function openResetPasswordModal(user: ProfileRow) {
+  resetModalUser.value = user
+  resetNewPassword.value = generatePassword(user.role === 'owner' ? 'BRB' : 'BAR')
+  resetError.value = ''
+  resetConfirmedPassword.value = ''
+  copiedResetMsg.value = false
+}
+
+function closeResetPasswordModal() {
+  resetModalUser.value = null
+  resetError.value = ''
+  resetConfirmedPassword.value = ''
+}
+
+async function handleConfirmPasswordReset() {
+  if (!resetModalUser.value || resettingPassword.value) return
+  if (resetNewPassword.value.trim().length < 6) {
+    resetError.value = 'A senha precisa ter no mínimo 6 caracteres.'
+    return
+  }
+
+  resettingPassword.value = true
+  resetError.value = ''
+
+  try {
+    const supabase = useSupabase()
+    const { data: sess } = await supabase.auth.getSession()
+    const token = sess.session?.access_token
+    if (!token) {
+      resetError.value = 'Sessão expirada. Faça login novamente.'
+      return
+    }
+
+    const res = await $fetch<{
+      ok: boolean
+      password: string
+      full_name: string
+    }>('/api/console/reset-password', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: {
+        user_id: resetModalUser.value.id,
+        new_password: resetNewPassword.value.trim(),
+      },
+    })
+
+    resetConfirmedPassword.value = res.password
+    notify(`Senha de ${res.full_name} atualizada com sucesso!`)
+  } catch (err: unknown) {
+    resetError.value =
+      (err as { data?: { statusMessage?: string }; statusMessage?: string })?.data?.statusMessage ||
+      (err as { statusMessage?: string })?.statusMessage ||
+      'Erro ao alterar a senha.'
+  } finally {
+    resettingPassword.value = false
+  }
+}
+
+const resetDeliveryText = computed(() => {
+  if (!resetModalUser.value || !resetConfirmedPassword.value) return ''
+  const origin = import.meta.client ? window.location.origin : ''
+  return [
+    `Olá ${resetModalUser.value.full_name}!`,
+    'Sua nova senha de acesso ao Agenda do Barbeiro foi definida:',
+    '',
+    `Link de acesso: ${origin}/login`,
+    `E-mail: ${resetModalUser.value.email}`,
+    `Nova senha: ${resetConfirmedPassword.value}`,
+    '',
+    'Sempre que precisar alterar sua senha novamente, basta nos avisar.',
+  ].join('\n')
+})
+
+async function copyResetDeliveryMessage() {
+  if (!resetDeliveryText.value || !navigator?.clipboard) return
+  await navigator.clipboard.writeText(resetDeliveryText.value)
+  copiedResetMsg.value = true
+  setTimeout(() => {
+    copiedResetMsg.value = false
+  }, 2000)
 }
 
 // Adicionar nova unidade para dono já existente
@@ -329,12 +535,22 @@ async function handleCreateExtraShop() {
   }
 }
 
-// Criar novo usuário de login via Nitro API
+// Criar novo acesso (Dono + Barbearia + Barbeiros em lote OU Barbeiro avulso)
 async function handleCreateAccount() {
   if (creatingAccount.value) return
-  creatingAccount.value = true
   createError.value = ''
-  createSuccess.value = ''
+  createdSummary.value = null
+
+  // Valida barbeiros marcados para criação junto com o dono
+  const includedBarbers = accountForm.role === 'owner' ? accountForm.barbers.filter((b) => b.include) : []
+  for (const b of includedBarbers) {
+    if (!b.full_name.trim() || !b.email.trim() || !b.email.includes('@')) {
+      createError.value = `Preencha nome e um e-mail de login válido para o barbeiro "${b.full_name || 'sem nome'}" (ou desmarque a caixa dele para criar depois).`
+      return
+    }
+  }
+
+  creatingAccount.value = true
 
   try {
     const supabase = useSupabase()
@@ -349,7 +565,7 @@ async function handleCreateAccount() {
       role: accountForm.role,
       full_name: accountForm.full_name,
       email: accountForm.email,
-      password: accountForm.password,
+      password: accountForm.password.trim() || generatePassword(accountForm.role === 'owner' ? 'BRB' : 'BAR'),
       phone: accountForm.phone,
     }
 
@@ -361,6 +577,15 @@ async function handleCreateAccount() {
         address: accountForm.shop_address,
         phone_whatsapp: accountForm.shop_whatsapp || accountForm.phone,
       }
+      if (includedBarbers.length > 0) {
+        payload.barbers = includedBarbers.map((b) => ({
+          full_name: b.full_name.trim(),
+          email: b.email.trim().toLowerCase(),
+          password: b.password.trim() || generatePassword('BAR'),
+          phone: b.phone.trim(),
+          specialty: b.specialty.trim(),
+        }))
+      }
     }
 
     if (accountForm.role === 'barber') {
@@ -368,7 +593,13 @@ async function handleCreateAccount() {
       payload.specialty = accountForm.specialty
     }
 
-    const res = await $fetch<{ profile: ProfileRow; barbershop?: BarbershopRow | null }>('/api/console/create-account', {
+    const res = await $fetch<{
+      profile: ProfileRow
+      barbershop: BarbershopRow | null
+      mainCredential: CreatedCredential
+      createdBarbers: CreatedCredential[]
+      failedBarbers: FailedBarber[]
+    }>('/api/console/create-account', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: payload,
@@ -380,13 +611,28 @@ async function handleCreateAccount() {
         .update({ status: 'approved' })
         .eq('id', activeRequestIdForCreation.value)
       activeRequestIdForCreation.value = null
+      activeRequestProtocol.value = null
     }
 
-    createSuccess.value = `Acesso criado (${res.profile.identification_code}) para ${res.profile.full_name}!`
+    createdSummary.value = {
+      barbershop: res.barbershop,
+      mainCredential: res.mainCredential,
+      createdBarbers: res.createdBarbers ?? [],
+      failedBarbers: res.failedBarbers ?? [],
+    }
+    copiedCredentials.value = false
+
+    const totalCreated = 1 + (res.createdBarbers?.length ?? 0)
+    notify(
+      totalCreated > 1
+        ? `${totalCreated} acessos criados e liberados com sucesso!`
+        : `Acesso criado (${res.profile.identification_code}) para ${res.profile.full_name}!`,
+    )
+
     Object.assign(accountForm, {
       full_name: '',
       email: '',
-      password: '',
+      password: generatePassword(accountForm.role === 'owner' ? 'BRB' : 'BAR'),
       phone: '',
       specialty: '',
       shop_name: '',
@@ -394,6 +640,7 @@ async function handleCreateAccount() {
       shop_city: '',
       shop_address: '',
       shop_whatsapp: '',
+      barbers: [],
     })
     await fetchAll()
   } catch (err: unknown) {
@@ -405,6 +652,57 @@ async function handleCreateAccount() {
   } finally {
     creatingAccount.value = false
   }
+}
+
+const credentialsDeliveryText = computed(() => {
+  const s = createdSummary.value
+  if (!s) return ''
+  const origin = import.meta.client ? window.location.origin : ''
+  const lines: string[] = [
+    `Olá ${s.mainCredential.full_name}!`,
+    s.barbershop
+      ? `O acesso da ${s.barbershop.name} no Agenda do Barbeiro foi aprovado e liberado!`
+      : 'Seu acesso ao Agenda do Barbeiro foi liberado!',
+    '',
+    `Link para entrar: ${origin}/login`,
+  ]
+
+  if (s.barbershop) {
+    lines.push(`Link exclusivo para seus clientes: ${origin}/b/${s.barbershop.slug}`)
+  }
+
+  lines.push(
+    '',
+    s.mainCredential.role === 'owner' ? '--- ACESSO DO DONO ---' : '--- ACESSO DO BARBEIRO ---',
+    `E-mail: ${s.mainCredential.email}`,
+    `Senha: ${s.mainCredential.password}`,
+    `Código: ${s.mainCredential.identification_code}`,
+  )
+
+  if (s.createdBarbers.length > 0) {
+    lines.push('', '--- ACESSOS DOS BARBEIROS ---')
+    s.createdBarbers.forEach((b, idx) => {
+      lines.push(`${idx + 1}. ${b.full_name}`)
+      lines.push(`   E-mail: ${b.email}`)
+      lines.push(`   Senha: ${b.password}`)
+    })
+  }
+
+  lines.push('', 'Se precisar trocar alguma senha no futuro, basta me avisar que eu atualizo na hora.')
+  return lines.join('\n')
+})
+
+async function copyCredentialsMessage() {
+  if (!credentialsDeliveryText.value || !navigator?.clipboard) return
+  await navigator.clipboard.writeText(credentialsDeliveryText.value)
+  copiedCredentials.value = true
+  setTimeout(() => {
+    copiedCredentials.value = false
+  }, 2200)
+}
+
+function mailtoUrl(email: string, subject: string, body: string): string {
+  return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
 }
 
 async function copyShopLink(slug: string) {
@@ -525,7 +823,7 @@ function waDirectUrl(phone: string, text: string): string {
             </div>
 
             <div v-if="parseRequestedBarbers(req.requested_barbers).length > 0" class="barber-chips">
-              <span class="chips-label">Barbeiros informados:</span>
+              <span class="chips-label">Barbeiros informados ({{ parseRequestedBarbers(req.requested_barbers).length }}):</span>
               <span
                 v-for="(b, idx) in parseRequestedBarbers(req.requested_barbers)"
                 :key="idx"
@@ -538,7 +836,13 @@ function waDirectUrl(phone: string, text: string): string {
             <div class="row-actions">
               <button type="button" class="act-btn gold" @click="prefillFromRequest(req)">
                 <UserPlus :size="14" />
-                <span>Criar Acesso com estes dados</span>
+                <span>
+                  {{
+                    parseRequestedBarbers(req.requested_barbers).length > 0
+                      ? 'Aprovar e Criar Acessos (+ Barbeiros)'
+                      : 'Aprovar e Criar Acesso'
+                  }}
+                </span>
               </button>
               <a
                 :href="waDirectUrl(req.phone, `Olá ${req.owner_name}, recebemos sua solicitação ${req.protocol_code} para a ${req.barbershop_name}!`)"
@@ -556,7 +860,7 @@ function waDirectUrl(phone: string, text: string): string {
                 @click="setRequestStatus(req, 'approved')"
               >
                 <CheckCircle2 :size="14" />
-                <span>Marcar Aprovada</span>
+                <span>Só Marcar Aprovada</span>
               </button>
               <button
                 v-if="req.status !== 'rejected'"
@@ -734,6 +1038,10 @@ function waDirectUrl(phone: string, text: string): string {
             </div>
 
             <div class="row-actions">
+              <button type="button" class="act-btn gold" @click="openResetPasswordModal(u)">
+                <KeyRound :size="14" />
+                <span>Trocar Senha</span>
+              </button>
               <button
                 v-if="u.access_status !== 'active'"
                 type="button"
@@ -766,19 +1074,110 @@ function waDirectUrl(phone: string, text: string): string {
         </div>
       </section>
 
-      <!-- ABA 4: CRIAR NOVO ACESSO (DONO + BARBEARIA OU BARBEIRO) -->
+      <!-- ABA 4: CRIAR NOVO ACESSO (DONO + BARBEARIA + BARBEIROS OU BARBEIRO AVULSO) -->
       <section v-else class="panel-box">
         <div class="toolbar">
-          <h2>Criar Novo Acesso (Login e Senha)</h2>
+          <div>
+            <h2>Criar Novo Acesso (Senha Gerada pelo Sistema)</h2>
+            <p v-if="activeRequestProtocol" class="sub-hint">
+              Aprovando solicitação <strong>{{ activeRequestProtocol }}</strong> — revise os dados e clique em criar.
+            </p>
+          </div>
+        </div>
+
+        <!-- Cartão de resumo com credenciais geradas pronto para enviar por e-mail / WhatsApp -->
+        <div v-if="createdSummary" class="credentials-card">
+          <div class="cred-head">
+            <div>
+              <span class="code-tag">ACESSOS CRIADOS E LIBERADOS</span>
+              <h3>
+                {{
+                  createdSummary.barbershop
+                    ? createdSummary.barbershop.name
+                    : createdSummary.mainCredential.full_name
+                }}
+              </h3>
+            </div>
+            <button type="button" class="close-mini" aria-label="Fechar resumo" @click="createdSummary = null">
+              <X :size="15" />
+            </button>
+          </div>
+
+          <div class="cred-list">
+            <div class="cred-item">
+              <span class="role-badge" :class="createdSummary.mainCredential.role">
+                {{ createdSummary.mainCredential.role === 'owner' ? 'Dono' : 'Barbeiro' }}
+              </span>
+              <div class="cred-info">
+                <strong>{{ createdSummary.mainCredential.full_name }}</strong>
+                <span>E-mail: <code>{{ createdSummary.mainCredential.email }}</code></span>
+                <span>Senha: <code class="pass-highlight">{{ createdSummary.mainCredential.password }}</code></span>
+              </div>
+            </div>
+
+            <div v-for="b in createdSummary.createdBarbers" :key="b.email" class="cred-item">
+              <span class="role-badge barber">Barbeiro</span>
+              <div class="cred-info">
+                <strong>{{ b.full_name }}</strong>
+                <span>E-mail: <code>{{ b.email }}</code></span>
+                <span>Senha: <code class="pass-highlight">{{ b.password }}</code></span>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="createdSummary.failedBarbers.length > 0" class="msg-err">
+            <strong>Alguns barbeiros não puderam ser criados:</strong>
+            <ul class="fail-list">
+              <li v-for="f in createdSummary.failedBarbers" :key="f.email">
+                {{ f.full_name }} ({{ f.email }}): {{ f.reason }}
+              </li>
+            </ul>
+          </div>
+
+          <div class="row-actions">
+            <button type="button" class="pill-primary sm" @click="copyCredentialsMessage">
+              <Check v-if="copiedCredentials" :size="14" />
+              <Copy v-else :size="14" />
+              <span>{{ copiedCredentials ? 'Mensagem copiada!' : 'Copiar mensagem com senhas' }}</span>
+            </button>
+            <a
+              :href="
+                mailtoUrl(
+                  createdSummary.mainCredential.email,
+                  `Seu acesso ao Agenda do Barbeiro — ${createdSummary.barbershop?.name || createdSummary.mainCredential.full_name}`,
+                  credentialsDeliveryText,
+                )
+              "
+              class="act-btn gold"
+            >
+              <Mail :size="14" />
+              <span>Enviar por E-mail</span>
+            </a>
+            <a
+              v-if="createdSummary.mainCredential.phone || createdSummary.barbershop?.phone_whatsapp"
+              :href="
+                waDirectUrl(
+                  createdSummary.barbershop?.phone_whatsapp || createdSummary.mainCredential.phone || '',
+                  credentialsDeliveryText,
+                )
+              "
+              target="_blank"
+              rel="noopener noreferrer"
+              class="act-btn ok"
+            >
+              <MessageCircle :size="14" />
+              <span>Enviar no WhatsApp</span>
+            </a>
+          </div>
         </div>
 
         <form class="create-form" @submit.prevent="handleCreateAccount">
           <div class="role-toggle">
-            <button type="button" :class="{ active: accountForm.role === 'owner' }" @click="accountForm.role = 'owner'">
+            <button type="button" :class="{ active: accountForm.role === 'owner' }" @click="switchCreateRole('owner')">
               Novo Dono + Barbearia
             </button>
-            <button type="button" :class="{ active: accountForm.role === 'barber' }" @click="accountForm.role = 'barber'">
-              Novo Barbeiro (vinculado a uma loja)
+            <button type="button" :class="{ active: accountForm.role === 'barber' }" @click="switchCreateRole('barber')">
+              Novo Barbeiro (avulso)
             </button>
           </div>
 
@@ -796,45 +1195,147 @@ function waDirectUrl(phone: string, text: string): string {
               <input v-model="accountForm.email" type="email" required placeholder="dono@barbearia.com" />
             </label>
             <label class="field">
-              <span>Senha inicial (mín. 6 caracteres) *</span>
-              <input v-model="accountForm.password" type="text" minlength="6" required placeholder="Defina a senha inicial" />
+              <span>Senha gerada pelo sistema *</span>
+              <div class="pass-gen-row">
+                <input v-model="accountForm.password" type="text" minlength="6" required placeholder="BRB-0000-AA" />
+                <button type="button" class="gen-btn" title="Gerar nova senha" @click="regenerateMainPassword">
+                  <Dices :size="15" />
+                  <span>Gerar</span>
+                </button>
+              </div>
             </label>
           </div>
 
-          <!-- Campos da Barbearia se for Dono -->
-          <div v-if="accountForm.role === 'owner'" class="sub-block">
-            <h4>Dados da primeira barbearia deste dono</h4>
-            <div class="inline-grid">
-              <label class="field">
-                <span>Nome da barbearia *</span>
-                <input
-                  v-model="accountForm.shop_name"
-                  type="text"
-                  required
-                  placeholder="Ex.: Barbearia Imperial"
-                  @input="accountForm.shop_slug = slugify(accountForm.shop_name)"
-                />
-              </label>
-              <label class="field">
-                <span>Slug do link (/b/...) *</span>
-                <input v-model="accountForm.shop_slug" type="text" required placeholder="barbearia-imperial" />
-              </label>
-              <label class="field">
-                <span>Cidade / Estado *</span>
-                <input v-model="accountForm.shop_city" type="text" required placeholder="Campinas/SP" />
-              </label>
-              <label class="field">
-                <span>WhatsApp da barbearia *</span>
-                <input v-model="accountForm.shop_whatsapp" type="text" required placeholder="(19) 99999-9999" />
-              </label>
-              <label class="field full">
-                <span>Endereço completo *</span>
-                <input v-model="accountForm.shop_address" type="text" required placeholder="Av. Brasil, 450 - Centro" />
-              </label>
+          <!-- Campos da Barbearia + Barbeiros da equipe se for Dono -->
+          <template v-if="accountForm.role === 'owner'">
+            <div class="sub-block">
+              <h4>Dados da barbearia deste dono</h4>
+              <div class="inline-grid">
+                <label class="field">
+                  <span>Nome da barbearia *</span>
+                  <input
+                    v-model="accountForm.shop_name"
+                    type="text"
+                    required
+                    placeholder="Ex.: Barbearia Imperial"
+                    @input="accountForm.shop_slug = slugify(accountForm.shop_name)"
+                  />
+                </label>
+                <label class="field">
+                  <span>Slug do link (/b/...) *</span>
+                  <input v-model="accountForm.shop_slug" type="text" required placeholder="barbearia-imperial" />
+                </label>
+                <label class="field">
+                  <span>Cidade / Estado *</span>
+                  <input v-model="accountForm.shop_city" type="text" required placeholder="Campinas/SP" />
+                </label>
+                <label class="field">
+                  <span>WhatsApp da barbearia *</span>
+                  <input v-model="accountForm.shop_whatsapp" type="text" required placeholder="(19) 99999-9999" />
+                </label>
+                <label class="field full">
+                  <span>Endereço completo *</span>
+                  <input v-model="accountForm.shop_address" type="text" required placeholder="Av. Brasil, 450 - Centro" />
+                </label>
+              </div>
             </div>
-          </div>
 
-          <!-- Campos de vínculo se for Barbeiro -->
+            <!-- Lista de barbeiros para aprovar e criar junto com a barbearia -->
+            <div class="sub-block">
+              <div class="sub-block-head">
+                <div>
+                  <h4>Barbeiros desta barbearia ({{ accountForm.barbers.filter((b) => b.include).length }})</h4>
+                  <p class="sub-hint">
+                    Todos os barbeiros marcados serão criados e vinculados automaticamente a esta barbearia com senha própria.
+                  </p>
+                </div>
+                <button type="button" class="act-btn gold" @click="addDraftBarber">
+                  <Plus :size="14" />
+                  <span>Adicionar barbeiro</span>
+                </button>
+              </div>
+
+              <div v-if="accountForm.barbers.length === 0" class="empty-mini">
+                Nenhum barbeiro listado. Clique em "Adicionar barbeiro" se quiser criar a equipe já agora.
+              </div>
+
+              <div v-else class="batch-barbers">
+                <div
+                  v-for="(barber, idx) in accountForm.barbers"
+                  :key="barber.id"
+                  class="batch-barber-card"
+                  :class="{ muted: !barber.include }"
+                >
+                  <div class="batch-barber-top">
+                    <label class="check-label">
+                      <input v-model="barber.include" type="checkbox" />
+                      <span>Barbeiro #{{ idx + 1 }} — criar acesso junto</span>
+                    </label>
+                    <button
+                      type="button"
+                      class="remove-mini"
+                      aria-label="Remover barbeiro"
+                      @click="removeDraftBarber(barber.id)"
+                    >
+                      <Trash2 :size="14" />
+                    </button>
+                  </div>
+
+                  <div class="inline-grid">
+                    <label class="field">
+                      <span>Nome do barbeiro *</span>
+                      <input
+                        v-model="barber.full_name"
+                        type="text"
+                        :disabled="!barber.include"
+                        placeholder="Ex.: Lucas Mendes"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>E-mail de login do barbeiro *</span>
+                      <input
+                        v-model="barber.email"
+                        type="email"
+                        :disabled="!barber.include"
+                        placeholder="Informe o e-mail de acesso"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Telefone / WhatsApp</span>
+                      <input
+                        v-model="barber.phone"
+                        type="tel"
+                        :disabled="!barber.include"
+                        placeholder="(19) 99999-9999"
+                      />
+                    </label>
+                    <label class="field">
+                      <span>Senha gerada pelo sistema *</span>
+                      <div class="pass-gen-row">
+                        <input
+                          v-model="barber.password"
+                          type="text"
+                          minlength="6"
+                          :disabled="!barber.include"
+                        />
+                        <button
+                          type="button"
+                          class="gen-btn"
+                          :disabled="!barber.include"
+                          title="Gerar nova senha"
+                          @click="regenerateBarberPassword(barber)"
+                        >
+                          <Dices :size="15" />
+                        </button>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- Campos de vínculo se for Barbeiro avulso -->
           <div v-else class="sub-block">
             <h4>Barbearia onde este barbeiro trabalha</h4>
             <div class="inline-grid">
@@ -855,30 +1356,120 @@ function waDirectUrl(phone: string, text: string): string {
           </div>
 
           <p v-if="createError" class="msg-err">{{ createError }}</p>
-          <p v-if="createSuccess" class="msg-ok">{{ createSuccess }}</p>
 
           <div>
             <button type="submit" class="pill-primary" :disabled="creatingAccount">
               <Loader2 v-if="creatingAccount" :size="16" class="spin" />
-              <span>{{ creatingAccount ? 'Criando acesso...' : 'Criar e Liberar Acesso' }}</span>
+              <span>
+                {{
+                  creatingAccount
+                    ? 'Criando acessos...'
+                    : accountForm.role === 'owner' && accountForm.barbers.some((b) => b.include)
+                      ? 'Criar e Liberar Dono + Barbeiros'
+                      : 'Criar e Liberar Acesso'
+                }}
+              </span>
             </button>
           </div>
         </form>
       </section>
     </main>
+
+    <!-- MODAL DE TROCA DE SENHA PELO MASTER -->
+    <Teleport to="body">
+      <div v-if="resetModalUser" class="modal-backdrop" role="dialog" aria-modal="true" @click.self="closeResetPasswordModal">
+        <div class="modal-card">
+          <div class="modal-head">
+            <div>
+              <span class="code-tag">{{ resetModalUser.identification_code }}</span>
+              <h3>Trocar Senha</h3>
+              <p>{{ resetModalUser.full_name }} · {{ resetModalUser.email }}</p>
+            </div>
+            <button type="button" class="close-mini" aria-label="Fechar" @click="closeResetPasswordModal">
+              <X :size="16" />
+            </button>
+          </div>
+
+          <div class="modal-body">
+            <template v-if="!resetConfirmedPassword">
+              <label class="field">
+                <span>Nova senha gerada (você pode editar ou gerar outra)</span>
+                <div class="pass-gen-row">
+                  <input v-model="resetNewPassword" type="text" minlength="6" />
+                  <button
+                    type="button"
+                    class="gen-btn"
+                    @click="resetNewPassword = generatePassword(resetModalUser.role === 'owner' ? 'BRB' : 'BAR')"
+                  >
+                    <Dices :size="15" />
+                    <span>Gerar</span>
+                  </button>
+                </div>
+              </label>
+
+              <p v-if="resetError" class="msg-err">{{ resetError }}</p>
+
+              <div class="row-actions">
+                <button
+                  type="button"
+                  class="pill-primary sm"
+                  :disabled="resettingPassword"
+                  @click="handleConfirmPasswordReset"
+                >
+                  <Loader2 v-if="resettingPassword" :size="14" class="spin" />
+                  <span>{{ resettingPassword ? 'Salvando...' : 'Confirmar Nova Senha' }}</span>
+                </button>
+                <button type="button" class="act-btn" @click="closeResetPasswordModal">Cancelar</button>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="msg-ok">
+                Senha alterada com sucesso! Nova senha: <strong class="pass-highlight">{{ resetConfirmedPassword }}</strong>
+              </div>
+
+              <div class="row-actions">
+                <button type="button" class="pill-primary sm" @click="copyResetDeliveryMessage">
+                  <Check v-if="copiedResetMsg" :size="14" />
+                  <Copy v-else :size="14" />
+                  <span>{{ copiedResetMsg ? 'Copiado!' : 'Copiar mensagem' }}</span>
+                </button>
+                <a
+                  :href="mailtoUrl(resetModalUser.email, 'Sua nova senha — Agenda do Barbeiro', resetDeliveryText)"
+                  class="act-btn gold"
+                >
+                  <Mail :size="14" />
+                  <span>Enviar por E-mail</span>
+                </a>
+                <a
+                  v-if="resetModalUser.phone"
+                  :href="waDirectUrl(resetModalUser.phone, resetDeliveryText)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="act-btn ok"
+                >
+                  <MessageCircle :size="14" />
+                  <span>WhatsApp</span>
+                </a>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 .console-root {
   min-height: 100vh;
-  background: #060608;
+  background: #000000;
   color: var(--ink);
 }
 
 .console-header {
   border-bottom: 1px solid var(--line);
-  background: #09090c;
+  background: #080808;
   padding: 1rem 0;
 }
 
@@ -938,11 +1529,11 @@ function waDirectUrl(phone: string, text: string): string {
 }
 
 .console-main {
-  padding-top: 2rem;
+  padding-top: 1.75rem;
   padding-bottom: 4rem;
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 1.35rem;
 }
 
 .toast-bar {
@@ -959,20 +1550,20 @@ function waDirectUrl(phone: string, text: string): string {
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 0.9rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8rem;
 }
 
 @media (min-width: 820px) {
   .stats-grid {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
 .stat-card {
-  padding: 1.15rem 1.25rem;
+  padding: 1.05rem 1.15rem;
   border-radius: 14px;
-  background: #0d0d11;
+  background: #0c0c0c;
   border: 1px solid var(--line);
 }
 
@@ -987,7 +1578,7 @@ function waDirectUrl(phone: string, text: string): string {
 
 .stat-num {
   display: block;
-  font-size: 1.55rem;
+  font-size: 1.5rem;
   font-weight: 800;
 }
 
@@ -1015,10 +1606,10 @@ function waDirectUrl(phone: string, text: string): string {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0.65rem 1.1rem;
+  padding: 0.62rem 1rem;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: #0d0d11;
+  background: #0c0c0c;
   color: var(--ink-muted);
   font-family: inherit;
   font-size: 0.82rem;
@@ -1033,13 +1624,13 @@ function waDirectUrl(phone: string, text: string): string {
 }
 
 .panel-box {
-  padding: 1.5rem;
+  padding: clamp(1rem, 3vw, 1.5rem);
   border-radius: 16px;
-  background: #0c0c10;
+  background: #0c0c0c;
   border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.2rem;
 }
 
 .toolbar {
@@ -1052,7 +1643,13 @@ function waDirectUrl(phone: string, text: string): string {
 
 .toolbar h2 {
   margin: 0;
-  font-size: 1.12rem;
+  font-size: 1.1rem;
+}
+
+.sub-hint {
+  margin: 0.25rem 0 0;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
 }
 
 .toolbar-right {
@@ -1071,13 +1668,14 @@ function waDirectUrl(phone: string, text: string): string {
   gap: 0.55rem;
   padding: 0.62rem 0.9rem;
   border-radius: 10px;
-  background: #050507;
+  background: #050505;
   border: 1px solid var(--line-strong);
   color: var(--ink-muted);
 }
 
 .search-wrap input {
   flex: 1;
+  min-width: 0;
   border: 0;
   background: transparent;
   color: var(--ink);
@@ -1090,7 +1688,7 @@ function waDirectUrl(phone: string, text: string): string {
   padding: 0.6rem 0.85rem;
   border-radius: 10px;
   border: 1px solid var(--line-strong);
-  background: #050507;
+  background: #050505;
   color: var(--ink);
   font-family: inherit;
   font-size: 0.82rem;
@@ -1127,9 +1725,9 @@ function waDirectUrl(phone: string, text: string): string {
 }
 
 .row-card {
-  padding: 1.15rem 1.25rem;
+  padding: 1.1rem 1.15rem;
   border-radius: 12px;
-  background: #070709;
+  background: #060606;
   border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -1164,6 +1762,7 @@ function waDirectUrl(phone: string, text: string): string {
   font-size: 0.68rem;
   font-weight: 700;
   background: rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
 }
 
 .role-badge.owner {
@@ -1180,6 +1779,7 @@ function waDirectUrl(phone: string, text: string): string {
   margin: 0.18rem 0 0;
   font-size: 0.82rem;
   color: var(--ink-muted);
+  word-break: break-word;
 }
 
 .row-sub code {
@@ -1253,7 +1853,7 @@ function waDirectUrl(phone: string, text: string): string {
   display: inline-flex;
   align-items: center;
   gap: 0.38rem;
-  padding: 0.45rem 0.85rem;
+  padding: 0.48rem 0.85rem;
   border-radius: 8px;
   border: 1px solid var(--line-strong);
   background: transparent;
@@ -1292,12 +1892,105 @@ function waDirectUrl(phone: string, text: string): string {
 }
 
 .empty-state {
-  padding: 2.25rem;
+  padding: 2rem;
   text-align: center;
   color: var(--ink-muted);
   font-size: 0.88rem;
   border: 1px dashed var(--line);
   border-radius: 12px;
+}
+
+.empty-mini {
+  padding: 1rem;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+}
+
+.credentials-card {
+  padding: 1.2rem;
+  border-radius: 14px;
+  background: #050505;
+  border: 1px solid rgba(212, 173, 85, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.cred-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.cred-head h3 {
+  margin: 0.2rem 0 0;
+  font-size: 1.05rem;
+}
+
+.cred-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.cred-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 10px;
+  background: #0c0c0c;
+  border: 1px solid var(--line);
+}
+
+.cred-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.cred-info strong {
+  color: var(--ink);
+  font-size: 0.88rem;
+}
+
+.cred-info code {
+  color: var(--ink);
+}
+
+.pass-highlight {
+  color: var(--gold-light) !important;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.fail-list {
+  margin: 0.45rem 0 0;
+  padding-left: 1.15rem;
+}
+
+.close-mini {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--ink-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.close-mini:hover {
+  border-color: var(--gold);
+  color: var(--gold-light);
 }
 
 .inline-form,
@@ -1310,27 +2003,36 @@ function waDirectUrl(phone: string, text: string): string {
 .inline-form {
   padding: 1.2rem;
   border-radius: 12px;
-  background: #070709;
+  background: #060606;
   border: 1px solid var(--line-gold);
 }
 
 .inline-form h4,
 .sub-block h4 {
-  margin: 0 0 0.75rem;
+  margin: 0;
   font-size: 0.9rem;
   color: var(--gold-light);
 }
 
+.sub-block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
 .role-toggle {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.5rem;
   max-width: 520px;
 }
 
 @media (min-width: 540px) {
   .role-toggle {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1338,7 +2040,7 @@ function waDirectUrl(phone: string, text: string): string {
   padding: 0.65rem 1rem;
   border-radius: 10px;
   border: 1px solid var(--line-strong);
-  background: #070709;
+  background: #060606;
   color: var(--ink-muted);
   font-family: inherit;
   font-size: 0.82rem;
@@ -1354,13 +2056,13 @@ function waDirectUrl(phone: string, text: string): string {
 
 .inline-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.85rem;
 }
 
 @media (min-width: 680px) {
   .inline-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .field.full {
     grid-column: span 2;
@@ -1371,6 +2073,7 @@ function waDirectUrl(phone: string, text: string): string {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  min-width: 0;
 }
 
 .field span {
@@ -1379,12 +2082,14 @@ function waDirectUrl(phone: string, text: string): string {
 }
 
 .inline-grid input,
-.inline-grid select {
+.inline-grid select,
+.modal-body input {
   width: 100%;
+  min-width: 0;
   padding: 0.72rem 0.85rem;
   border-radius: 9px;
   border: 1px solid var(--line-strong);
-  background: #040406;
+  background: #050505;
   color: var(--ink);
   font-family: inherit;
   font-size: 0.86rem;
@@ -1392,15 +2097,114 @@ function waDirectUrl(phone: string, text: string): string {
 }
 
 .inline-grid input:focus,
-.inline-grid select:focus {
+.inline-grid select:focus,
+.modal-body input:focus {
   border-color: var(--gold);
+}
+
+.pass-gen-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: stretch;
+}
+
+.pass-gen-row input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--gold-light);
+}
+
+.gen-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0 0.78rem;
+  border-radius: 9px;
+  border: 1px solid rgba(212, 173, 85, 0.42);
+  background: rgba(212, 173, 85, 0.12);
+  color: var(--gold-light);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.gen-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .sub-block {
   padding: 1.1rem;
   border-radius: 12px;
-  background: #070709;
+  background: #060606;
   border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.batch-barbers {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.batch-barber-card {
+  padding: 0.95rem;
+  border-radius: 10px;
+  background: #0c0c0c;
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.batch-barber-card.muted {
+  opacity: 0.55;
+}
+
+.batch-barber-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--gold-light);
+  cursor: pointer;
+}
+
+.check-label input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--gold);
+}
+
+.remove-mini {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.remove-mini:hover {
+  color: #f39595;
+  border-color: rgba(243, 149, 149, 0.45);
 }
 
 .msg-err {
@@ -1421,6 +2225,58 @@ function waDirectUrl(phone: string, text: string): string {
   border: 1px solid rgba(82, 209, 152, 0.4);
   color: #8ceec0;
   font-size: 0.84rem;
+}
+
+/* Modal de troca de senha */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 480px;
+  border-radius: 18px;
+  background: #0c0c0c;
+  border: 1px solid rgba(212, 173, 85, 0.42);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.92);
+  overflow: hidden;
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1.2rem 1.3rem 1rem;
+  background: #111111;
+  border-bottom: 1px solid var(--line);
+}
+
+.modal-head h3 {
+  margin: 0.15rem 0 0;
+  font-size: 1.05rem;
+}
+
+.modal-head p {
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  word-break: break-word;
+}
+
+.modal-body {
+  padding: 1.25rem 1.3rem 1.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
 }
 
 .spin {
