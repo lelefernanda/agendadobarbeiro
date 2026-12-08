@@ -14,6 +14,7 @@ import { reactive, ref, watch } from 'vue'
 import { usePublicUrl } from '~/composables/usePublicUrl'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
+import { optimizeImageForUpload } from '~/utils/optimizeImage'
 
 type BarbershopRow = Database['public']['Tables']['barbershops']['Row']
 
@@ -67,20 +68,7 @@ watch(
   { immediate: true },
 )
 
-function validateImage(file: File): string | null {
-  const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-  if (!allowed.includes(file.type)) return 'Formato inválido. Envie JPG, PNG, WebP ou GIF.'
-  if (file.size > 5 * 1024 * 1024) return 'A imagem precisa ter no máximo 5 MB.'
-  return null
-}
-
 async function uploadMedia(file: File, kind: 'logo' | 'cover' | 'gallery') {
-  const err = validateImage(file)
-  if (err) {
-    saveErr.value = err
-    return
-  }
-
   saveErr.value = ''
   saveMsg.value = ''
 
@@ -89,14 +77,18 @@ async function uploadMedia(file: File, kind: 'logo' | 'cover' | 'gallery') {
   else uploadingGallery.value = true
 
   try {
+    const optimized = await optimizeImageForUpload(file, {
+      maxDimension: kind === 'logo' ? 800 : 1920,
+      quality: 0.86,
+    })
+
     const supabase = useSupabase()
-    const ext = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
-    const fileName = kind === 'gallery' ? `gallery-${Date.now()}.${ext}` : `${kind}.${ext}`
+    const fileName = kind === 'gallery' ? `gallery-${Date.now()}.${optimized.ext}` : `${kind}.${optimized.ext}`
     const path = `${props.shop.id}/${fileName}`
 
     const { error: upErr } = await supabase.storage
       .from('barbershops')
-      .upload(path, file, { upsert: true, contentType: file.type, cacheControl: '3600' })
+      .upload(path, optimized.blob, { upsert: true, contentType: optimized.contentType, cacheControl: '3600' })
 
     if (upErr) {
       saveErr.value = `Erro no upload: ${upErr.message}`
@@ -126,6 +118,8 @@ async function uploadMedia(file: File, kind: 'logo' | 'cover' | 'gallery') {
     const label = kind === 'logo' ? 'Logo atualizada!' : kind === 'cover' ? 'Foto de capa atualizada!' : 'Foto adicionada à galeria!'
     saveMsg.value = label
     emit('updated', updated, label)
+  } catch (err: unknown) {
+    saveErr.value = err instanceof Error ? err.message : 'Erro ao processar a imagem.'
   } finally {
     uploadingLogo.value = false
     uploadingCover.value = false
@@ -352,7 +346,7 @@ async function copyPublicLink() {
       </div>
 
       <div v-if="!shop.gallery_urls || shop.gallery_urls.length === 0" class="empty-box">
-        Nenhuma foto na galeria ainda. Envie fotos do interior da barbearia e do trabalho da equipe (até 5 MB cada).
+        Nenhuma foto na galeria ainda. Envie fotos do interior da barbearia e do trabalho da equipe (fotos grandes são otimizadas automaticamente).
       </div>
 
       <div v-else class="gallery-grid">

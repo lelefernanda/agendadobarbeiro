@@ -13,6 +13,7 @@ import {
 import { reactive, ref, watch } from 'vue'
 import { useAuth, type ProfileRow } from '~/composables/useAuth'
 import { useSupabase } from '~/composables/useSupabase'
+import { optimizeImageForUpload } from '~/utils/optimizeImage'
 
 const props = withDefaults(
   defineProps<{
@@ -87,26 +88,19 @@ async function handleAvatarSelected(event: Event) {
   profileErr.value = ''
   profileMsg.value = ''
 
-  const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-  if (!allowed.includes(file.type)) {
-    profileErr.value = 'Formato inválido. Envie uma imagem JPG, PNG, WebP ou GIF.'
-    return
-  }
-
-  if (file.size > 5 * 1024 * 1024) {
-    profileErr.value = 'A imagem precisa ter no máximo 5 MB.'
-    return
-  }
-
   uploadingAvatar.value = true
   try {
+    const optimized = await optimizeImageForUpload(file, {
+      maxDimension: 800,
+      quality: 0.86,
+    })
+
     const supabase = useSupabase()
-    const ext = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
-    const filePath = `${profile.value.id}/avatar.${ext}`
+    const filePath = `${profile.value.id}/avatar.${optimized.ext}`
 
     const { error: uploadErr } = await supabase.storage
       .from('avatars')
-      .upload(filePath, file, { upsert: true, contentType: file.type, cacheControl: '3600' })
+      .upload(filePath, optimized.blob, { upsert: true, contentType: optimized.contentType, cacheControl: '3600' })
 
     if (uploadErr) {
       profileErr.value = `Erro ao enviar foto: ${uploadErr.message}`
@@ -131,6 +125,8 @@ async function handleAvatarSelected(event: Event) {
     profile.value = updated
     emit('updated', updated)
     profileMsg.value = 'Foto de perfil atualizada com sucesso!'
+  } catch (err: unknown) {
+    profileErr.value = err instanceof Error ? err.message : 'Erro ao processar a foto.'
   } finally {
     uploadingAvatar.value = false
   }
@@ -280,7 +276,7 @@ async function handleUpdateOwnPassword() {
               <span>Remover</span>
             </button>
           </div>
-          <span class="avatar-hint">JPG, PNG ou WebP até 5 MB.</span>
+          <span class="avatar-hint">JPG, PNG ou WebP (otimização automática de fotos grandes).</span>
         </div>
       </div>
 
