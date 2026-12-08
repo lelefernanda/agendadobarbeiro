@@ -4,6 +4,7 @@ import {
   CalendarCheck,
   Check,
   CheckCircle2,
+  ChevronsUpDown,
   Copy,
   LayoutDashboard,
   Loader2,
@@ -22,6 +23,8 @@ import OwnerCashSection from '~/components/owner/OwnerCashSection.vue'
 import OwnerClientsSection from '~/components/owner/OwnerClientsSection.vue'
 import OwnerOverviewSection from '~/components/owner/OwnerOverviewSection.vue'
 import OwnerServicesSection from '~/components/owner/OwnerServicesSection.vue'
+import OwnerUnitsSection from '~/components/owner/OwnerUnitsSection.vue'
+import OwnerUnitSwitcherModal from '~/components/owner/OwnerUnitSwitcherModal.vue'
 import ProfileSettingsCard from '~/components/shared/ProfileSettingsCard.vue'
 import { useAuth, type BarbershopRow } from '~/composables/useAuth'
 import { usePublicUrl } from '~/composables/usePublicUrl'
@@ -35,7 +38,7 @@ type ClientRow = Database['public']['Tables']['clients']['Row']
 type AppointmentRow = Database['public']['Tables']['appointments']['Row']
 type CashRow = Database['public']['Tables']['cash_transactions']['Row']
 
-type OwnerTab = 'overview' | 'cash' | 'services' | 'barbers' | 'clients' | 'branding' | 'settings'
+type OwnerTab = 'overview' | 'units' | 'cash' | 'services' | 'barbers' | 'clients' | 'branding' | 'settings'
 
 const { profile, ownedShops, activeOwnerShopId, resolveSessionContext, signOut } = useAuth()
 const { getBaseUrl } = usePublicUrl()
@@ -43,6 +46,7 @@ const { getBaseUrl } = usePublicUrl()
 const authorized = ref(false)
 const loadingUnit = ref(true)
 const activeTab = ref<OwnerTab>('overview')
+const unitPickerOpen = ref(false)
 const copied = ref(false)
 const toastMsg = ref('')
 
@@ -168,8 +172,16 @@ async function copyPublicLink() {
   }, 2000)
 }
 
+function selectUnitAndOpenOverview(shopId: string) {
+  activeOwnerShopId.value = shopId
+  if (activeTab.value === 'units') {
+    activeTab.value = 'overview'
+  }
+}
+
 const sectionHeading = computed(() => {
   if (activeTab.value === 'overview') return { title: 'Visão Geral da Unidade', sub: 'Resumo financeiro, agendamentos e desempenho da equipe' }
+  if (activeTab.value === 'units') return { title: 'Minhas Unidades', sub: 'Todas as suas barbearias organizadas por cidade — clique para alternar' }
   if (activeTab.value === 'cash') return { title: 'Fluxo de Caixa', sub: 'Entradas, saídas e saldo líquido isolados desta unidade' }
   if (activeTab.value === 'services') return { title: 'Cortes & Serviços', sub: 'Tabela de serviços, duração e preços exibidos aos seus clientes' }
   if (activeTab.value === 'barbers') return { title: 'Equipe de Barbeiros', sub: 'Acompanhe atendimentos, escalas de trabalho e especialidades' }
@@ -197,15 +209,25 @@ const sectionHeading = computed(() => {
         </div>
       </div>
 
-      <!-- Seletor de Unidades (se o dono tiver 2 ou mais cidades/lojas) -->
-      <div v-if="ownedShops.length > 1" class="unit-selector-box">
-        <span class="unit-label"><Building2 :size="12" /> Trocar unidade</span>
-        <select v-model="activeOwnerShopId" class="unit-select">
-          <option v-for="s in ownedShops" :key="s.id" :value="s.id">
-            {{ s.name }} · {{ s.city }}
-          </option>
-        </select>
-      </div>
+      <!-- Seletor customizado de Unidades (preto + busca — escala para 10+ unidades) -->
+      <button
+        v-if="ownedShops.length > 1"
+        type="button"
+        class="unit-trigger-btn"
+        @click="unitPickerOpen = true"
+      >
+        <div class="unit-trigger-top">
+          <span class="unit-label"><Building2 :size="12" /> Trocar unidade</span>
+          <span class="unit-count-pill">{{ ownedShops.length }} lojas</span>
+        </div>
+        <div class="unit-trigger-main">
+          <div class="unit-trigger-text">
+            <strong>{{ activeShop?.name }}</strong>
+            <small>{{ activeShop?.city }}</small>
+          </div>
+          <ChevronsUpDown :size="15" class="unit-chev" />
+        </div>
+      </button>
 
       <div class="sb-live">
         <span class="live-dot" />
@@ -216,6 +238,16 @@ const sectionHeading = computed(() => {
         <button type="button" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
           <LayoutDashboard :size="16" />
           <span>Visão Geral</span>
+        </button>
+        <button
+          v-if="ownedShops.length > 1"
+          type="button"
+          :class="{ active: activeTab === 'units' }"
+          @click="activeTab = 'units'"
+        >
+          <Building2 :size="16" />
+          <span>Minhas Unidades</span>
+          <span class="nav-pill">{{ ownedShops.length }}</span>
         </button>
         <button type="button" :class="{ active: activeTab === 'cash' }" @click="activeTab = 'cash'">
           <Wallet :size="16" />
@@ -283,18 +315,34 @@ const sectionHeading = computed(() => {
           </button>
         </div>
 
-        <div v-if="ownedShops.length > 1" class="mobile-unit-row">
-          <Building2 :size="14" />
-          <select v-model="activeOwnerShopId" class="unit-select">
-            <option v-for="s in ownedShops" :key="s.id" :value="s.id">
-              {{ s.name }} · {{ s.city }}
-            </option>
-          </select>
-        </div>
+        <button
+          v-if="ownedShops.length > 1"
+          type="button"
+          class="mobile-unit-trigger"
+          @click="unitPickerOpen = true"
+        >
+          <span class="mut-left">
+            <Building2 :size="14" />
+            <strong>{{ activeShop?.name }}</strong>
+            <small>· {{ activeShop?.city }}</small>
+          </span>
+          <span class="mut-right">
+            <span>{{ ownedShops.length }}</span>
+            <ChevronsUpDown :size="14" />
+          </span>
+        </button>
 
         <nav class="mobile-tabs" role="tablist">
           <button type="button" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
             <LayoutDashboard :size="14" /> Visão Geral
+          </button>
+          <button
+            v-if="ownedShops.length > 1"
+            type="button"
+            :class="{ active: activeTab === 'units' }"
+            @click="activeTab = 'units'"
+          >
+            <Building2 :size="14" /> Unidades ({{ ownedShops.length }})
           </button>
           <button type="button" :class="{ active: activeTab === 'cash' }" @click="activeTab = 'cash'">
             <Wallet :size="14" /> Caixa
@@ -357,6 +405,13 @@ const sectionHeading = computed(() => {
             @navigate-tab="activeTab = $event"
           />
 
+          <OwnerUnitsSection
+            v-else-if="activeTab === 'units'"
+            :shops="ownedShops"
+            :active-shop-id="activeShop.id"
+            @select-shop="selectUnitAndOpenOverview"
+          />
+
           <OwnerCashSection
             v-else-if="activeTab === 'cash'"
             :barbershop-id="activeShop.id"
@@ -405,6 +460,15 @@ const sectionHeading = computed(() => {
         </template>
       </main>
     </div>
+
+    <!-- Modal pesquisável para trocar entre 2, 10 ou 20+ unidades -->
+    <OwnerUnitSwitcherModal
+      :open="unitPickerOpen"
+      :shops="ownedShops"
+      :active-shop-id="activeShop?.id ?? null"
+      @close="unitPickerOpen = false"
+      @select="selectUnitAndOpenOverview"
+    />
   </div>
 </template>
 
@@ -484,36 +548,88 @@ const sectionHeading = computed(() => {
   text-overflow: ellipsis;
 }
 
-.unit-selector-box {
+.unit-trigger-btn {
+  width: 100%;
+  text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  padding: 0.6rem 0.65rem;
+  gap: 0.42rem;
+  padding: 0.65rem 0.72rem;
   border-radius: 11px;
-  background: #0d0d0d;
-  border: 1px solid rgba(212, 173, 85, 0.28);
+  background: #0c0c0c;
+  border: 1px solid rgba(212, 173, 85, 0.34);
+  color: var(--ink);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.unit-trigger-btn:hover {
+  border-color: var(--gold);
+  background: #121212;
+}
+
+.unit-trigger-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
 }
 
 .unit-label {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.68rem;
+  font-size: 0.66rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--gold-light);
 }
 
-.unit-select {
-  width: 100%;
-  padding: 0.48rem 0.6rem;
+.unit-count-pill {
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(212, 173, 85, 0.16);
+  color: var(--gold-light);
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.unit-trigger-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.55rem;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
   background: #050505;
-  color: var(--ink);
-  font-family: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.unit-trigger-text {
+  min-width: 0;
+}
+
+.unit-trigger-text strong {
+  display: block;
   font-size: 0.8rem;
-  outline: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unit-trigger-text small {
+  display: block;
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unit-chev {
+  color: var(--gold-light);
+  flex-shrink: 0;
 }
 
 .sb-live {
@@ -699,11 +815,53 @@ const sectionHeading = computed(() => {
   gap: 0.75rem;
 }
 
-.mobile-unit-row {
+.mobile-unit-trigger {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.55rem 0.78rem;
+  border-radius: 10px;
+  background: #0c0c0c;
+  border: 1px solid rgba(212, 173, 85, 0.35);
+  color: var(--ink);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.mut-left {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
   color: var(--gold-light);
+}
+
+.mut-left strong {
+  color: var(--ink);
+  font-size: 0.82rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mut-left small {
+  color: var(--ink-muted);
+  font-size: 0.74rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mut-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--gold-light);
+  font-size: 0.74rem;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 
 .signout-mini {
