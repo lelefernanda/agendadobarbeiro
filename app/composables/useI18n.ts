@@ -12,6 +12,7 @@ export interface Translations {
     brand: string
     scale: string
     hire: string
+    login: string
     requestAccess: string
     openMenu: string
     closeMenu: string
@@ -201,6 +202,27 @@ export interface Translations {
   footer: {
     madeBy: string
   }
+  login: {
+    badge: string
+    title: string
+    subtitle: string
+    emailLabel: string
+    emailPlaceholder: string
+    passwordLabel: string
+    passwordPlaceholder: string
+    submitBtn: string
+    loadingBtn: string
+    backHome: string
+    noAccountText: string
+    requestAccessLink: string
+    errInvalidCredentials: string
+    errNoProfile: string
+    errPending: string
+    errBlockedTemp: string
+    errBlockedPermanent: string
+    errNoShop: string
+    errGeneric: string
+  }
 }
 
 const dictionaries: Record<Locale, Translations> = {
@@ -214,6 +236,7 @@ const dictionaries: Record<Locale, Translations> = {
       brand: 'Sua Marca',
       scale: 'Gestão & Escala',
       hire: 'Contratar',
+      login: 'Entrar',
       requestAccess: 'Solicitar acesso',
       openMenu: 'Abrir menu',
       closeMenu: 'Fechar menu',
@@ -486,6 +509,27 @@ const dictionaries: Record<Locale, Translations> = {
     footer: {
       madeBy: 'Feito por Leferli',
     },
+    login: {
+      badge: 'Acesso ao Sistema',
+      title: 'Entrar na sua conta',
+      subtitle: 'Acesse o painel da sua barbearia ou sua agenda individual de barbeiro.',
+      emailLabel: 'E-mail',
+      emailPlaceholder: 'voce@suabarbearia.com',
+      passwordLabel: 'Senha',
+      passwordPlaceholder: '••••••••',
+      submitBtn: 'Entrar',
+      loadingBtn: 'Verificando acesso...',
+      backHome: 'Voltar ao início',
+      noAccountText: 'Ainda não tem acesso para sua barbearia?',
+      requestAccessLink: 'Solicitar acesso',
+      errInvalidCredentials: 'E-mail ou senha incorretos. Verifique seus dados e tente novamente.',
+      errNoProfile: 'Conta não localizada no sistema. Fale com o suporte pelo WhatsApp.',
+      errPending: 'Seu acesso está aguardando ativação. Em breve liberaremos sua conta.',
+      errBlockedTemp: 'Seu acesso está pausado temporariamente. Fale com o responsável ou com o suporte.',
+      errBlockedPermanent: 'Este acesso foi encerrado. Entre em contato com o suporte para mais informações.',
+      errNoShop: 'Nenhuma barbearia ativa vinculada a este login no momento.',
+      errGeneric: 'Não foi possível concluir o login agora. Tente novamente.',
+    },
   },
 
   en: {
@@ -498,6 +542,7 @@ const dictionaries: Record<Locale, Translations> = {
       brand: 'Your Brand',
       scale: 'Scale & Control',
       hire: 'Get Started',
+      login: 'Sign in',
       requestAccess: 'Request access',
       openMenu: 'Open menu',
       closeMenu: 'Close menu',
@@ -770,6 +815,27 @@ const dictionaries: Record<Locale, Translations> = {
     footer: {
       madeBy: 'By Leferli',
     },
+    login: {
+      badge: 'System Access',
+      title: 'Sign in to your account',
+      subtitle: 'Access your barbershop dashboard or your individual barber schedule.',
+      emailLabel: 'Email',
+      emailPlaceholder: 'you@yourbarbershop.com',
+      passwordLabel: 'Password',
+      passwordPlaceholder: '••••••••',
+      submitBtn: 'Sign in',
+      loadingBtn: 'Verifying access...',
+      backHome: 'Back to home',
+      noAccountText: "Don't have access for your barbershop yet?",
+      requestAccessLink: 'Request access',
+      errInvalidCredentials: 'Incorrect email or password. Please check your credentials and try again.',
+      errNoProfile: 'Account not found in the system. Please contact support on WhatsApp.',
+      errPending: 'Your access is awaiting activation. We will notify you shortly.',
+      errBlockedTemp: 'Your access is temporarily paused. Please contact your manager or support.',
+      errBlockedPermanent: 'This access has been deactivated. Contact support for more information.',
+      errNoShop: 'No active barbershop is currently linked to this account.',
+      errGeneric: 'Could not complete sign in right now. Please try again.',
+    },
   },
 
   es: {
@@ -782,6 +848,7 @@ const dictionaries: Record<Locale, Translations> = {
       brand: 'Tu Marca',
       scale: 'Gestión y Escala',
       hire: 'Contratar',
+      login: 'Ingresar',
       requestAccess: 'Solicitar acceso',
       openMenu: 'Abrir menú',
       closeMenu: 'Cerrar menú',
@@ -1053,6 +1120,27 @@ const dictionaries: Record<Locale, Translations> = {
     },
     footer: {
       madeBy: 'Hecho por Leferli',
+    },
+    login: {
+      badge: 'Acceso al Sistema',
+      title: 'Ingresa a tu cuenta',
+      subtitle: 'Accede al panel de tu barbería o a tu agenda individual de barbero.',
+      emailLabel: 'Correo electrónico',
+      emailPlaceholder: 'tu@tubarberia.com',
+      passwordLabel: 'Contraseña',
+      passwordPlaceholder: '••••••••',
+      submitBtn: 'Ingresar',
+      loadingBtn: 'Verificando acceso...',
+      backHome: 'Volver al inicio',
+      noAccountText: '¿Aún no tienes acceso para tu barbería?',
+      requestAccessLink: 'Solicitar acceso',
+      errInvalidCredentials: 'Correo o contraseña incorrectos. Verifica tus datos e inténtalo de nuevo.',
+      errNoProfile: 'Cuenta no encontrada en el sistema. Escríbenos por WhatsApp.',
+      errPending: 'Tu acceso está pendiente de activación. Te avisaremos pronto.',
+      errBlockedTemp: 'Tu acceso está pausado temporalmente. Habla con el encargado o soporte.',
+      errBlockedPermanent: 'Este acceso fue desactivado. Contacta al soporte para más información.',
+      errNoShop: 'No hay ninguna barbería activa vinculada a esta cuenta.',
+      errGeneric: 'No pudimos completar el inicio de sesión ahora. Inténtalo de nuevo.',
     },
   },
 }

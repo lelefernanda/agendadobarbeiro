@@ -4,8 +4,8 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from '~/composables/useI18n'
 import { useSupabase } from '~/composables/useSupabase'
 
-// Substitua pelo seu número real de WhatsApp comercial (DDI 55 + DDD + número)
-const SUPPORT_WHATSAPP_NUMBER = '5511999999999'
+// WhatsApp comercial configurado
+const SUPPORT_WHATSAPP_NUMBER = '5519982659293'
 
 const { t } = useI18n()
 

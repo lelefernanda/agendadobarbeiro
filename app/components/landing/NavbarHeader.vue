@@ -53,6 +53,10 @@ function triggerRequest() {
           </button>
         </div>
 
+        <NuxtLink to="/login" class="login-link">
+          {{ t.nav.login }}
+        </NuxtLink>
+
         <button type="button" class="pill-primary nav-pill" @click="triggerRequest">
           {{ t.nav.requestAccess }}
         </button>
@@ -86,6 +90,7 @@ function triggerRequest() {
       <a href="#whitelabel" @click="mobileOpen = false">{{ t.nav.brand }}</a>
       <a href="#organizacao" @click="mobileOpen = false">{{ t.nav.scale }}</a>
       <a href="#solicitar" @click="mobileOpen = false">{{ t.nav.hire }}</a>
+      <NuxtLink to="/login" @click="mobileOpen = false">{{ t.nav.login }}</NuxtLink>
       <button type="button" class="pill-primary" @click="triggerRequest">
         {{ t.nav.requestAccess }}
       </button>
@@ -197,6 +202,23 @@ function triggerRequest() {
   font-size: 0.8rem;
 }
 
+.login-link {
+  display: none;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.45rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  transition: border-color 0.2s ease, color 0.2s ease;
+}
+
+.login-link:hover {
+  border-color: var(--gold);
+  color: var(--gold-light);
+}
+
 .menu-btn {
   display: inline-flex;
   align-items: center;
@@ -237,7 +259,8 @@ function triggerRequest() {
 
 @media (min-width: 960px) {
   .nav-links,
-  .lang-switch {
+  .lang-switch,
+  .login-link {
     display: flex;
   }
   .menu-btn,
