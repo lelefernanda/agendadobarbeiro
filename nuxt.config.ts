@@ -8,6 +8,7 @@ export default defineNuxtConfig({
     public: {
       supabaseUrl: '',
       supabasePublishableKey: '',
+      siteUrl: 'https://agendadobarbeiro-five.vercel.app',
     },
   },
   app: {

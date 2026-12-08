@@ -23,6 +23,7 @@ const saveErr = ref('')
 
 const form = reactive({
   platform_name: 'Agenda do Barbeiro',
+  public_site_url: 'https://agendadobarbeiro-five.vercel.app',
   commercial_whatsapp: '5519982659293',
   support_email: '',
   owner_password_prefix: 'BRB',
@@ -35,6 +36,7 @@ watch(
   (s) => {
     if (!s) return
     form.platform_name = s.platform_name
+    form.public_site_url = s.public_site_url || 'https://agendadobarbeiro-five.vercel.app'
     form.commercial_whatsapp = s.commercial_whatsapp
     form.support_email = s.support_email
     form.owner_password_prefix = s.owner_password_prefix
@@ -57,12 +59,16 @@ async function handleSavePlatformSettings() {
     const cleanBarberPrefix =
       form.barber_password_prefix.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'BAR'
 
+    const cleanSiteUrl =
+      form.public_site_url.trim().replace(/\/+$/, '') || 'https://agendadobarbeiro-five.vercel.app'
+
     const { data, error } = await supabase
       .from('platform_settings')
       .upsert(
         {
           id: 1,
           platform_name: form.platform_name.trim() || 'Agenda do Barbeiro',
+          public_site_url: cleanSiteUrl,
           commercial_whatsapp: form.commercial_whatsapp.replace(/\D/g, '') || '5519982659293',
           support_email: form.support_email.trim(),
           owner_password_prefix: cleanOwnerPrefix,
@@ -110,6 +116,16 @@ async function handleSavePlatformSettings() {
           <label class="field">
             <span>Nome da plataforma</span>
             <input v-model="form.platform_name" type="text" required placeholder="Agenda do Barbeiro" />
+          </label>
+
+          <label class="field">
+            <span>Link oficial do sistema (enviado nas mensagens)</span>
+            <input
+              v-model="form.public_site_url"
+              type="url"
+              required
+              placeholder="https://agendadobarbeiro-five.vercel.app"
+            />
           </label>
 
           <label class="field">

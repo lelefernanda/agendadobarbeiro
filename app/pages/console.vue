@@ -33,6 +33,7 @@ import MasterSettingsSection from '~/components/console/MasterSettingsSection.vu
 import OverviewSection from '~/components/console/OverviewSection.vue'
 import ShopInspectorModal from '~/components/console/ShopInspectorModal.vue'
 import { useAuth } from '~/composables/useAuth'
+import { usePublicUrl } from '~/composables/usePublicUrl'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
 
@@ -103,6 +104,7 @@ function generatePassword(prefix = 'BRB'): string {
 }
 
 const { profile, resolveSessionContext, signOut } = useAuth()
+const { getBaseUrl } = usePublicUrl()
 
 const authorized = ref(false)
 const initialLoading = ref(true)
@@ -668,7 +670,7 @@ async function handleConfirmPasswordReset() {
 
 const resetDeliveryText = computed(() => {
   if (!resetModalUser.value || !resetConfirmedPassword.value) return ''
-  const origin = import.meta.client ? window.location.origin : ''
+  const origin = getBaseUrl(platformSettings.value?.public_site_url)
   return [
     `Olá ${resetModalUser.value.full_name}!`,
     'Sua nova senha de acesso ao Agenda do Barbeiro foi definida:',
@@ -847,7 +849,7 @@ async function handleCreateAccount() {
 const credentialsDeliveryText = computed(() => {
   const s = createdSummary.value
   if (!s) return ''
-  const origin = import.meta.client ? window.location.origin : ''
+  const origin = getBaseUrl(platformSettings.value?.public_site_url)
   const lines: string[] = [
     `Olá ${s.mainCredential.full_name}!`,
     s.barbershop
@@ -901,7 +903,8 @@ function mailtoUrl(email: string, subject: string, body: string): string {
 
 async function copyShopLink(slug: string) {
   if (!navigator?.clipboard) return
-  await navigator.clipboard.writeText(`${window.location.origin}/b/${slug}`)
+  const origin = getBaseUrl(platformSettings.value?.public_site_url)
+  await navigator.clipboard.writeText(`${origin}/b/${slug}`)
   copiedSlug.value = slug
   setTimeout(() => {
     copiedSlug.value = ''
@@ -1716,6 +1719,7 @@ const currentSectionTitle = computed(() => {
       :clients="clients"
       :appointments="appointments"
       :cash-transactions="cashTransactions"
+      :public-site-url="platformSettings?.public_site_url"
       @close="inspectedShopId = null"
       @update-shop-status="updateShopStatus"
       @reset-user-password="openResetPasswordModal"

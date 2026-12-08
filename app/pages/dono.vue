@@ -2,8 +2,10 @@
 import { Building2, Copy, LogOut, MapPin, Store } from 'lucide-vue-next'
 import { computed, onMounted, ref } from 'vue'
 import { useAuth } from '~/composables/useAuth'
+import { usePublicUrl } from '~/composables/usePublicUrl'
 
 const { profile, ownedShops, activeOwnerShopId, resolveSessionContext, signOut } = useAuth()
+const { getBaseUrl } = usePublicUrl()
 
 const authorized = ref(false)
 const copied = ref(false)
@@ -23,7 +25,7 @@ const activeShop = computed(
 
 async function copyPublicLink() {
   if (!activeShop.value || !navigator?.clipboard) return
-  await navigator.clipboard.writeText(`${window.location.origin}/b/${activeShop.value.slug}`)
+  await navigator.clipboard.writeText(`${getBaseUrl()}/b/${activeShop.value.slug}`)
   copied.value = true
   setTimeout(() => {
     copied.value = false

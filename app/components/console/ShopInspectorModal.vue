@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
+import { usePublicUrl } from '~/composables/usePublicUrl'
 import type { Database } from '~/types/database.types'
 
 type AccessStatus = Database['public']['Enums']['access_status']
@@ -37,6 +38,7 @@ const props = defineProps<{
   clients: ClientRow[]
   appointments: AppointmentRow[]
   cashTransactions: CashRow[]
+  publicSiteUrl?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -47,6 +49,7 @@ const emit = defineEmits<{
 }>()
 
 const copied = ref(false)
+const { getBaseUrl } = usePublicUrl()
 const dayNames = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']
 
 function formatMoney(cents: number): string {
@@ -119,7 +122,7 @@ const completedAppointmentsCount = computed(
 
 async function copyLink() {
   if (!props.shop || !navigator?.clipboard) return
-  await navigator.clipboard.writeText(`${window.location.origin}/b/${props.shop.slug}`)
+  await navigator.clipboard.writeText(`${getBaseUrl(props.publicSiteUrl)}/b/${props.shop.slug}`)
   copied.value = true
   setTimeout(() => {
     copied.value = false

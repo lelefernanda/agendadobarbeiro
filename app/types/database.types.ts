@@ -386,6 +386,7 @@ export type Database = {
           id: number
           owner_password_prefix: string
           platform_name: string
+          public_site_url: string
           support_email: string
           updated_at: string
         }
@@ -397,6 +398,7 @@ export type Database = {
           id?: number
           owner_password_prefix?: string
           platform_name?: string
+          public_site_url?: string
           support_email?: string
           updated_at?: string
         }
@@ -407,6 +409,7 @@ export type Database = {
           id?: number
           owner_password_prefix?: string
           platform_name?: string
+          public_site_url?: string
           support_email?: string
           updated_at?: string
         }
