@@ -11,9 +11,10 @@ import {
   User,
 } from 'lucide-vue-next'
 import { reactive, ref, watch } from 'vue'
+import ImageCropModal from '~/components/shared/ImageCropModal.vue'
 import { useAuth, type ProfileRow } from '~/composables/useAuth'
 import { useSupabase } from '~/composables/useSupabase'
-import { optimizeImageForUpload } from '~/utils/optimizeImage'
+import type { OptimizedImageResult } from '~/utils/optimizeImage'
 
 const props = withDefaults(
   defineProps<{
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 const { profile } = useAuth()
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const pendingCropFile = ref<File | null>(null)
 const uploadingAvatar = ref(false)
 const removingAvatar = ref(false)
 const savingProfile = ref(false)
@@ -79,7 +81,7 @@ function triggerFilePicker() {
   fileInputRef.value?.click()
 }
 
-async function handleAvatarSelected(event: Event) {
+function handleAvatarSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
@@ -87,14 +89,17 @@ async function handleAvatarSelected(event: Event) {
 
   profileErr.value = ''
   profileMsg.value = ''
+  pendingCropFile.value = file
+}
 
+async function handleAvatarCropConfirm(optimized: OptimizedImageResult) {
+  pendingCropFile.value = null
+  if (!profile.value) return
+
+  profileErr.value = ''
+  profileMsg.value = ''
   uploadingAvatar.value = true
   try {
-    const optimized = await optimizeImageForUpload(file, {
-      maxDimension: 800,
-      quality: 0.86,
-    })
-
     const supabase = useSupabase()
     const filePath = `${profile.value.id}/avatar.${optimized.ext}`
 
@@ -124,7 +129,7 @@ async function handleAvatarSelected(event: Event) {
 
     profile.value = updated
     emit('updated', updated)
-    profileMsg.value = 'Foto de perfil atualizada com sucesso!'
+    profileMsg.value = 'Foto de perfil enquadrada e atualizada com sucesso!'
   } catch (err: unknown) {
     profileErr.value = err instanceof Error ? err.message : 'Erro ao processar a foto.'
   } finally {
@@ -372,6 +377,17 @@ async function handleUpdateOwnPassword() {
         </div>
       </form>
     </section>
+
+    <!-- Modal interativo para arrastar, dar zoom e enquadrar a foto de perfil -->
+    <ImageCropModal
+      :file="pendingCropFile"
+      shape="circle"
+      title="Enquadrar Foto de Perfil"
+      :output-width="640"
+      :output-height="640"
+      @cancel="pendingCropFile = null"
+      @confirm="handleAvatarCropConfirm"
+    />
   </div>
 </template>
 

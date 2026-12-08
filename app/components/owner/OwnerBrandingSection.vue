@@ -11,10 +11,11 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import { reactive, ref, watch } from 'vue'
+import ImageCropModal from '~/components/shared/ImageCropModal.vue'
 import { usePublicUrl } from '~/composables/usePublicUrl'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
-import { optimizeImageForUpload } from '~/utils/optimizeImage'
+import { optimizeImageForUpload, type OptimizedImageResult } from '~/utils/optimizeImage'
 
 type BarbershopRow = Database['public']['Tables']['barbershops']['Row']
 
@@ -31,6 +32,9 @@ const { getBaseUrl } = usePublicUrl()
 const logoInput = ref<HTMLInputElement | null>(null)
 const coverInput = ref<HTMLInputElement | null>(null)
 const galleryInput = ref<HTMLInputElement | null>(null)
+
+const cropFile = ref<File | null>(null)
+const cropKind = ref<'logo' | 'cover'>('logo')
 
 const uploadingLogo = ref(false)
 const uploadingCover = ref(false)
@@ -68,7 +72,7 @@ watch(
   { immediate: true },
 )
 
-async function uploadMedia(file: File, kind: 'logo' | 'cover' | 'gallery') {
+async function uploadOptimizedMedia(optimized: OptimizedImageResult, kind: 'logo' | 'cover' | 'gallery') {
   saveErr.value = ''
   saveMsg.value = ''
 
@@ -77,11 +81,6 @@ async function uploadMedia(file: File, kind: 'logo' | 'cover' | 'gallery') {
   else uploadingGallery.value = true
 
   try {
-    const optimized = await optimizeImageForUpload(file, {
-      maxDimension: kind === 'logo' ? 800 : 1920,
-      quality: 0.86,
-    })
-
     const supabase = useSupabase()
     const fileName = kind === 'gallery' ? `gallery-${Date.now()}.${optimized.ext}` : `${kind}.${optimized.ext}`
     const path = `${props.shop.id}/${fileName}`
@@ -127,25 +126,45 @@ async function uploadMedia(file: File, kind: 'logo' | 'cover' | 'gallery') {
   }
 }
 
-async function onLogoPicked(e: Event) {
+function onLogoPicked(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file) await uploadMedia(file, 'logo')
+  if (file) {
+    cropKind.value = 'logo'
+    cropFile.value = file
+  }
 }
 
-async function onCoverPicked(e: Event) {
+function onCoverPicked(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file) await uploadMedia(file, 'cover')
+  if (file) {
+    cropKind.value = 'cover'
+    cropFile.value = file
+  }
+}
+
+async function handleBrandCropConfirm(result: OptimizedImageResult) {
+  const targetKind = cropKind.value
+  cropFile.value = null
+  await uploadOptimizedMedia(result, targetKind)
 }
 
 async function onGalleryPicked(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file) await uploadMedia(file, 'gallery')
+  if (!file) return
+  try {
+    uploadingGallery.value = true
+    const optimized = await optimizeImageForUpload(file, { maxDimension: 1920, quality: 0.86 })
+    await uploadOptimizedMedia(optimized, 'gallery')
+  } catch (err: unknown) {
+    saveErr.value = err instanceof Error ? err.message : 'Erro ao processar a foto.'
+    uploadingGallery.value = false
+  }
 }
 
 async function removeGalleryPhoto(url: string) {
@@ -358,6 +377,17 @@ async function copyPublicLink() {
         </div>
       </div>
     </section>
+
+    <!-- Modal de enquadramento para Logo e Foto de Capa -->
+    <ImageCropModal
+      :file="cropFile"
+      :shape="cropKind === 'logo' ? 'square' : 'wide'"
+      :title="cropKind === 'logo' ? 'Enquadrar Logo da Barbearia' : 'Enquadrar Foto de Capa'"
+      :output-width="cropKind === 'logo' ? 640 : 1600"
+      :output-height="cropKind === 'logo' ? 640 : 900"
+      @cancel="cropFile = null"
+      @confirm="handleBrandCropConfirm"
+    />
   </div>
 </template>
 
