@@ -76,6 +76,12 @@ const cashSummary = computed(() => {
   return { income, expense, net: income - expense }
 })
 
+const scheduledRevenueCents = computed(() =>
+  props.appointments
+    .filter((a) => a.status === 'confirmed' || a.status === 'pending')
+    .reduce((acc, a) => acc + a.price_cents, 0),
+)
+
 const completedCount = computed(() => filteredAppts.value.filter((a) => a.status === 'completed').length)
 
 // Gráfico da semana atual em ordem fixa: Seg -> Ter -> Qua -> Qui -> Sex -> Sáb -> Dom
@@ -178,7 +184,8 @@ function initialsOf(name: string): string {
       <button type="button" class="kpi-card" @click="emit('navigateTab', 'cash')">
         <span class="kpi-label"><TrendingUp :size="14" class="ok" /> Entradas</span>
         <strong class="kpi-val ok">{{ formatMoney(cashSummary.income) }}</strong>
-        <small>Lançamentos de receita</small>
+        <small v-if="scheduledRevenueCents > 0">Previsto na agenda: {{ formatMoney(scheduledRevenueCents) }}</small>
+        <small v-else>Lançamentos de receita</small>
       </button>
 
       <button type="button" class="kpi-card" @click="emit('navigateTab', 'cash')">

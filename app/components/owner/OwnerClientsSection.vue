@@ -243,18 +243,6 @@ async function updateApptStatus(appt: AppointmentRow, nextStatus: AppointmentRow
   if (error) return
 
   if (alsoPostCash && nextStatus === 'completed' && appt.price_cents > 0) {
-    const cliName = clientById(appt.client_id)?.full_name || 'Cliente'
-    const srvName = serviceById(appt.service_id)?.name || 'Serviço'
-    await supabase.from('cash_transactions').insert({
-      barbershop_id: props.barbershopId,
-      appointment_id: appt.id,
-      type: 'income',
-      category: 'Corte / Serviço',
-      description: `${srvName} — ${cliName}`,
-      amount_cents: appt.price_cents,
-      occurred_at: new Date().toISOString(),
-      created_by: profile.value?.id ?? null,
-    })
     emit('changed', 'Atendimento concluído e valor lançado no caixa automaticamente!')
     return
   }

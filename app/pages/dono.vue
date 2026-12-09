@@ -143,13 +143,25 @@ function subscribeShopRealtime(shopId: string | null) {
   if (!shopId || !import.meta.client) return
 
   realtimeChannel = supabase
-    .channel(`owner-appts-${shopId}`)
+    .channel(`owner-live-${shopId}`)
     .on(
       'postgres_changes',
       {
         event: '*',
         schema: 'public',
         table: 'appointments',
+        filter: `barbershop_id=eq.${shopId}`,
+      },
+      () => {
+        fetchUnitData(true)
+      },
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'cash_transactions',
         filter: `barbershop_id=eq.${shopId}`,
       },
       () => {

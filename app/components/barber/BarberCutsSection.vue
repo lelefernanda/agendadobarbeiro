@@ -46,13 +46,20 @@ function isInPeriod(iso: string): boolean {
 }
 
 const completedInPeriod = computed(() =>
-  props.appointments.filter((a) => a.status === 'completed' && isInPeriod(a.scheduled_at)),
+  props.appointments.filter((a) => a.status === 'completed' && isInPeriod(a.updated_at || a.scheduled_at)),
 )
 
 const totalRevenue = computed(() => completedInPeriod.value.reduce((acc, a) => acc + a.price_cents, 0))
 const averageTicket = computed(() =>
   completedInPeriod.value.length > 0 ? Math.round(totalRevenue.value / completedInPeriod.value.length) : 0,
 )
+const scheduledPipeline = computed(() => {
+  const list = props.appointments.filter((a) => a.status === 'confirmed' || a.status === 'pending')
+  return {
+    count: list.length,
+    cents: list.reduce((acc, a) => acc + a.price_cents, 0),
+  }
+})
 
 // Gráfico da semana atual em ordem fixa: Seg -> Ter -> Qua -> Qui -> Sex -> Sáb -> Dom
 const weekDayLabels = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
@@ -74,7 +81,7 @@ const currentWeekDays = computed(() => {
 
   for (const a of props.appointments) {
     if (a.status !== 'completed') continue
-    const d = new Date(a.scheduled_at)
+    const d = new Date(a.updated_at || a.scheduled_at)
     const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
     const slot = days.find((x) => x.key === key)
     if (!slot) continue
@@ -119,12 +126,17 @@ const activeServices = computed(() => props.services.filter((s) => s.active))
         <strong>{{ completedInPeriod.length }}</strong>
       </div>
       <div class="sum-card highlight">
-        <span><Wallet :size="14" class="ok" /> Produção Individual</span>
+        <span><Wallet :size="14" class="ok" /> Produção Concluída</span>
         <strong class="ok">{{ formatMoney(totalRevenue) }}</strong>
       </div>
       <div class="sum-card">
         <span><TrendingUp :size="14" class="gold" /> Ticket Médio</span>
         <strong class="gold">{{ formatMoney(averageTicket) }}</strong>
+      </div>
+      <div class="sum-card">
+        <span><Clock :size="14" class="gold" /> Previsto na Agenda</span>
+        <strong class="gold">{{ formatMoney(scheduledPipeline.cents) }}</strong>
+        <small class="sum-sub">{{ scheduledPipeline.count }} horário(s) agendado(s)</small>
       </div>
     </section>
 
@@ -132,12 +144,18 @@ const activeServices = computed(() => props.services.filter((s) => s.active))
     <section class="panel-box">
       <div class="box-head">
         <h3>Minha Semana (Seg a Dom)</h3>
-        <p>Total de cortes concluídos por você em cada dia da semana atual</p>
+        <p>Produção individual (R$) e cortes concluídos por você em cada dia da semana atual</p>
       </div>
 
       <div class="bars-chart">
         <div v-for="bar in currentWeekDays" :key="bar.key" class="bar-col">
-          <span class="bar-val">{{ bar.count > 0 ? `${bar.count}x` : '—' }}</span>
+          <span class="bar-val">
+            <template v-if="bar.cents > 0">
+              {{ formatMoney(bar.cents).replace('R$\u00A0', 'R$') }}
+              <small class="bar-cnt">({{ bar.count }}x)</small>
+            </template>
+            <template v-else>—</template>
+          </span>
           <div class="bar-track">
             <div class="bar-fill" :class="{ empty: bar.cents === 0 }" :style="{ height: `${bar.heightPct}%` }" />
           </div>
@@ -242,10 +260,21 @@ const activeServices = computed(() => props.services.filter((s) => s.active))
   gap: 0.75rem;
 }
 
-@media (min-width: 640px) {
+@media (min-width: 720px) {
   .sum-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
+}
+
+.sum-sub {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.bar-cnt {
+  display: block;
+  font-size: 0.64rem;
+  color: var(--ink-muted);
 }
 
 .sum-card {

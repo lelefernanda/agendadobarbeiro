@@ -113,11 +113,14 @@ const todayCount = computed(() => {
 const monthStats = computed(() => {
   const now = new Date()
   const completed = props.appointments.filter((a) => {
-    const d = new Date(a.scheduled_at)
+    const d = new Date(a.updated_at || a.scheduled_at)
     return a.status === 'completed' && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()
   })
   const revenue = completed.reduce((acc, a) => acc + a.price_cents, 0)
-  return { count: completed.length, revenue }
+  const scheduledCents = props.appointments
+    .filter((a) => a.status === 'confirmed' || a.status === 'pending')
+    .reduce((acc, a) => acc + a.price_cents, 0)
+  return { count: completed.length, revenue, scheduledCents }
 })
 
 const pendingApptsCount = computed(() => props.appointments.filter((a) => a.status === 'pending').length)
@@ -277,7 +280,8 @@ async function handleCreateWalkIn() {
       <div class="kpi-card">
         <span><Wallet :size="14" class="ok" /> Minha Produção (Mês)</span>
         <strong class="ok">{{ formatMoney(monthStats.revenue) }}</strong>
-        <small>Somente seus cortes</small>
+        <small v-if="monthStats.scheduledCents > 0">Previsto na agenda: {{ formatMoney(monthStats.scheduledCents) }}</small>
+        <small v-else>Somente seus cortes concluídos</small>
       </div>
       <div class="kpi-card">
         <span><UserCheck :size="14" /> Meus Clientes</span>
