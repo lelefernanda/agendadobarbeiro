@@ -362,6 +362,7 @@ export type Database = {
       clients: {
         Row: {
           auth_user_id: string | null
+          avatar_url: string | null
           barbershop_id: string
           created_at: string
           email: string | null
@@ -373,6 +374,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           auth_user_id?: string | null
+          avatar_url?: string | null
           barbershop_id: string
           created_at?: string
           email?: string | null
@@ -383,6 +385,7 @@ export type Database = {
         }
         Update: {
           auth_user_id?: string | null
+          avatar_url?: string | null
           barbershop_id?: string
           created_at?: string
           email?: string | null

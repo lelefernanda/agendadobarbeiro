@@ -16,10 +16,13 @@ import {
   MapPin,
   MessageCircle,
   Navigation,
+  Phone,
   Scissors,
   Search,
+  Settings,
   ShieldCheck,
   Sparkles,
+  Star,
   Store,
   User,
   Users,
@@ -29,6 +32,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import ClientAuthModal from '~/components/client/ClientAuthModal.vue'
+import ClientSettingsSection, { type ClientProfileData } from '~/components/client/ClientSettingsSection.vue'
 import GoldSparklesBackground from '~/components/landing/GoldSparklesBackground.vue'
 import { useSupabase } from '~/composables/useSupabase'
 
@@ -100,13 +104,7 @@ interface ConfirmedBooking {
 }
 
 interface ClientMeResponse {
-  client: {
-    id: string | null
-    full_name: string
-    phone_whatsapp: string
-    email: string
-    avatar_url: string | null
-  }
+  client: ClientProfileData
   appointments: Array<{
     id: string
     barber_id: string
@@ -124,8 +122,12 @@ interface ClientMeResponse {
   }>
   stats: {
     totalCount: number
+    pendingCount: number
+    confirmedCount: number
     completedCount: number
     totalSpentCents: number
+    favoriteBarber: { name: string; avatar_url: string | null; count: number } | null
+    favoriteService: { name: string; count: number } | null
   }
 }
 
@@ -148,7 +150,8 @@ useHead(() => ({
 }))
 
 // Sessão & Conta do Cliente (E-mail/Senha ou Google)
-const activeView = ref<'book' | 'account'>('book')
+const activeView = ref<'book' | 'account' | 'settings'>('book')
+const historyFilter = ref<'all' | 'upcoming' | 'completed' | 'cancelled'>('all')
 const authModalOpen = ref(false)
 const clientSessionToken = ref<string | null>(null)
 const clientAccount = ref<ClientMeResponse | null>(null)
@@ -386,8 +389,9 @@ async function loadClientSession() {
       headers: { Authorization: `Bearer ${token}` },
     })
     clientAccount.value = me
-    if (me.client.full_name && !clientForm.name) clientForm.name = me.client.full_name
-    if (me.client.phone_whatsapp && !clientForm.phone) clientForm.phone = me.client.phone_whatsapp
+    if (me.client.full_name) clientForm.name = me.client.full_name
+    if (me.client.phone_whatsapp) clientForm.phone = me.client.phone_whatsapp
+    if (me.client.notes && !clientForm.notes) clientForm.notes = me.client.notes
   } catch {
     clientAccount.value = null
   } finally {
@@ -662,12 +666,51 @@ function resetForNewBooking() {
   selectedServiceId.value = ''
   selectedBarberId.value = ''
   selectedSlotIso.value = ''
-  clientForm.notes = ''
+  clientForm.notes = clientAccount.value?.client.notes || ''
   bookingErr.value = ''
   step.value = 1
   activeView.value = 'book'
   scrollToSection('agendar')
 }
+
+function quickBookService(serviceId: string) {
+  confirmedBooking.value = null
+  selectedServiceId.value = serviceId
+  selectedBarberId.value = ''
+  selectedSlotIso.value = ''
+  step.value = 2
+  activeView.value = 'book'
+  scrollToSection('agendar')
+}
+
+const nextUpcomingAppointment = computed(() => {
+  const list = clientAccount.value?.appointments ?? []
+  const now = Date.now() - 30 * 60 * 1000
+  const upcoming = list
+    .filter((a) => (a.status === 'pending' || a.status === 'confirmed') && new Date(a.scheduled_at).getTime() >= now)
+    .sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime())
+  return upcoming[0] ?? null
+})
+
+const filteredClientAppointments = computed(() => {
+  const list = clientAccount.value?.appointments ?? []
+  if (historyFilter.value === 'upcoming') {
+    return list.filter((a) => a.status === 'pending' || a.status === 'confirmed')
+  }
+  if (historyFilter.value === 'completed') {
+    return list.filter((a) => a.status === 'completed')
+  }
+  if (historyFilter.value === 'cancelled') {
+    return list.filter((a) => a.status === 'cancelled' || a.status === 'no_show')
+  }
+  return list
+})
+
+const averageTicketCents = computed(() => {
+  const stats = clientAccount.value?.stats
+  if (!stats || stats.completedCount <= 0) return 0
+  return Math.round(stats.totalSpentCents / stats.completedCount)
+})
 </script>
 
 <template>
@@ -747,6 +790,15 @@ function resetForNewBooking() {
               <History :size="13" />
               <span>Meus Horários{{ clientAccount?.stats.totalCount ? ` (${clientAccount.stats.totalCount})` : '' }}</span>
             </button>
+            <button
+              v-if="isClientLoggedIn"
+              type="button"
+              :class="{ active: activeView === 'settings' }"
+              @click="activeView = 'settings'"
+            >
+              <Settings :size="13" />
+              <span class="hide-xs">Configurações</span>
+            </button>
           </nav>
 
           <div class="nav-auth">
@@ -755,7 +807,12 @@ function resetForNewBooking() {
               <span>Entrar</span>
             </button>
             <div v-else class="logged-pill">
-              <button type="button" class="logged-profile-btn" @click="activeView = 'account'">
+              <button
+                type="button"
+                class="logged-profile-btn"
+                title="Abrir Configurações da Conta"
+                @click="activeView = 'settings'"
+              >
                 <span class="mini-av">
                   <img v-if="clientAccount?.client.avatar_url" :src="clientAccount.client.avatar_url" alt="" />
                   <template v-else>{{ initialsOf(clientAccount?.client.full_name || 'C') }}</template>
@@ -772,21 +829,42 @@ function resetForNewBooking() {
 
       <main class="sf-main">
         <!-- ======================================================= -->
-        <!-- VISÃO 1: CONTA & HISTÓRICO DO CLIENTE                   -->
+        <!-- VISÃO 1A: CONFIGURAÇÕES DA CONTA DO CLIENTE             -->
         <!-- ======================================================= -->
-        <section v-if="activeView === 'account'" class="sf-container section-block account-view">
+        <div v-if="activeView === 'settings' && clientAccount && clientSessionToken" class="sf-container section-block">
+          <ClientSettingsSection
+            :slug="shop.slug"
+            :shop-name="shop.name"
+            :session-token="clientSessionToken"
+            :client="clientAccount.client"
+            @updated="loadClientSession"
+            @back="activeView = 'account'"
+            @signout="handleClientSignOut"
+          />
+        </div>
+
+        <!-- ======================================================= -->
+        <!-- VISÃO 1B: CONTA & HISTÓRICO DO CLIENTE                  -->
+        <!-- ======================================================= -->
+        <section v-else-if="activeView === 'account'" class="sf-container section-block account-view">
           <div class="acc-header">
             <div>
               <span class="kicker-pill"><History :size="12" /> Minha Conta</span>
               <h1>Meus Agendamentos</h1>
               <p class="muted-lead">
-                {{ clientAccount?.client.full_name }} · {{ clientAccount?.client.email }}
+                Acompanhe seus horários, histórico de cortes, valores pagos e dados do seu perfil na {{ shop.name }}.
               </p>
             </div>
-            <button type="button" class="cta-gold" @click="resetForNewBooking">
-              <CalendarPlus :size="15" />
-              <span>Novo Agendamento</span>
-            </button>
+            <div class="acc-header-actions">
+              <button type="button" class="btn-glass" @click="activeView = 'settings'">
+                <Settings :size="15" />
+                <span>Configurações</span>
+              </button>
+              <button type="button" class="cta-gold" @click="resetForNewBooking">
+                <CalendarPlus :size="15" />
+                <span>Novo Agendamento</span>
+              </button>
+            </div>
           </div>
 
           <div v-if="loadingAccount" class="glass-card empty-box">
@@ -794,78 +872,240 @@ function resetForNewBooking() {
           </div>
 
           <template v-else-if="clientAccount">
+            <!-- CARD DE PERFIL DO CLIENTE -->
+            <article class="glass-card client-profile-banner">
+              <div class="cpb-left">
+                <button type="button" class="cpb-avatar" title="Alterar foto nas Configurações" @click="activeView = 'settings'">
+                  <img v-if="clientAccount.client.avatar_url" :src="clientAccount.client.avatar_url" :alt="clientAccount.client.full_name" />
+                  <span v-else>{{ initialsOf(clientAccount.client.full_name || 'C') }}</span>
+                </button>
+                <div class="cpb-info">
+                  <div class="cpb-title-row">
+                    <h2>{{ clientAccount.client.full_name || 'Cliente' }}</h2>
+                    <span class="provider-badge">
+                      {{
+                        clientAccount.client.provider === 'google' || clientAccount.client.providers?.includes('google')
+                          ? 'Conta Google'
+                          : 'E-mail e Senha'
+                      }}
+                    </span>
+                  </div>
+                  <div class="cpb-meta-row">
+                    <span>{{ clientAccount.client.email }}</span>
+                    <span v-if="clientAccount.client.phone_whatsapp" class="cpb-phone">
+                      <Phone :size="12" class="brand-txt" /> {{ clientAccount.client.phone_whatsapp }}
+                    </span>
+                    <button v-else type="button" class="cpb-nudge" @click="activeView = 'settings'">
+                      + Adicionar WhatsApp
+                    </button>
+                  </div>
+                  <p v-if="clientAccount.client.notes" class="cpb-notes">
+                    Preferência salva: <em>"{{ clientAccount.client.notes }}"</em>
+                  </p>
+                </div>
+              </div>
+
+              <button type="button" class="btn-glass sm" @click="activeView = 'settings'">
+                <Settings :size="13" />
+                <span>Editar foto, nome ou senha</span>
+              </button>
+            </article>
+
+            <!-- DESTAQUE DO PRÓXIMO AGENDAMENTO (SE HOUVER) -->
+            <article v-if="nextUpcomingAppointment" class="glass-card next-appt-spotlight">
+              <div class="nas-head">
+                <span class="kicker-pill"><Sparkles :size="11" /> Próximo Horário</span>
+                <span class="status-pill" :class="nextUpcomingAppointment.status">
+                  {{ apptStatusLabel(nextUpcomingAppointment.status) }}
+                </span>
+              </div>
+              <div class="nas-body">
+                <div>
+                  <h3>{{ nextUpcomingAppointment.service_name }}</h3>
+                  <p>
+                    <strong class="brand-txt">{{ formatFullDateTime(nextUpcomingAppointment.scheduled_at) }}</strong>
+                    · Com <strong>{{ nextUpcomingAppointment.barber_name }}</strong> ·
+                    {{ formatMoney(nextUpcomingAppointment.price_cents) }}
+                  </p>
+                </div>
+                <div class="nas-actions">
+                  <a :href="mapsUrl" target="_blank" rel="noopener noreferrer" class="btn-glass sm">
+                    <Navigation :size="13" /> Como chegar
+                  </a>
+                  <a
+                    :href="waUrl(shop.phone_whatsapp, `Olá ${shop.name}, sobre meu horário de ${formatFullDateTime(nextUpcomingAppointment.scheduled_at)}!`)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn-glass sm"
+                  >
+                    <MessageCircle :size="13" /> WhatsApp
+                  </a>
+                </div>
+              </div>
+            </article>
+
+            <!-- 4 KPIS INFORMATIVOS -->
             <div class="acc-kpis">
               <article class="glass-card acc-kpi">
-                <span>Agendamentos feitos</span>
+                <span><Calendar :size="13" class="brand-txt" /> Agendamentos</span>
                 <strong>{{ clientAccount.stats.totalCount }}</strong>
+                <small v-if="clientAccount.stats.pendingCount || clientAccount.stats.confirmedCount">
+                  {{ clientAccount.stats.pendingCount }} aguardando · {{ clientAccount.stats.confirmedCount }} confirmados
+                </small>
+                <small v-else>Nenhum horário ativo agora</small>
               </article>
+
               <article class="glass-card acc-kpi">
-                <span>Cortes concluídos</span>
+                <span><CheckCircle2 :size="13" class="ok-txt" /> Cortes concluídos</span>
                 <strong class="ok-txt">{{ clientAccount.stats.completedCount }}</strong>
+                <small v-if="clientAccount.stats.favoriteService">
+                  Mais feito: {{ clientAccount.stats.favoriteService.name }}
+                </small>
+                <small v-else>Seu histórico aparece aqui</small>
               </article>
+
+              <article class="glass-card acc-kpi">
+                <span><Star :size="13" class="brand-txt" /> Barbeiro favorito</span>
+                <div v-if="clientAccount.stats.favoriteBarber" class="fav-barber-row">
+                  <span class="fav-av">
+                    <img
+                      v-if="clientAccount.stats.favoriteBarber.avatar_url"
+                      :src="clientAccount.stats.favoriteBarber.avatar_url"
+                      alt=""
+                    />
+                    <template v-else>{{ initialsOf(clientAccount.stats.favoriteBarber.name) }}</template>
+                  </span>
+                  <strong>{{ firstNameOf(clientAccount.stats.favoriteBarber.name) }}</strong>
+                </div>
+                <strong v-else class="kpi-muted-val">—</strong>
+                <small v-if="clientAccount.stats.favoriteBarber">
+                  {{ clientAccount.stats.favoriteBarber.count }}
+                  {{ clientAccount.stats.favoriteBarber.count === 1 ? 'agendamento' : 'agendamentos' }}
+                </small>
+                <small v-else>Escolha no 1º corte</small>
+              </article>
+
               <article class="glass-card acc-kpi gold-accent">
-                <span><Wallet :size="13" class="brand-txt" /> Total investido aqui</span>
+                <span><Wallet :size="13" class="brand-txt" /> Total investido</span>
                 <strong class="brand-txt">{{ formatMoney(clientAccount.stats.totalSpentCents) }}</strong>
+                <small v-if="averageTicketCents > 0">Ticket médio: {{ formatMoney(averageTicketCents) }}</small>
+                <small v-else>Valores pagos na unidade</small>
               </article>
             </div>
 
-            <div v-if="clientAccount.appointments.length === 0" class="glass-card empty-box">
-              Você ainda não tem agendamentos na {{ shop.name }}. Clique em <strong>Novo Agendamento</strong> para reservar seu primeiro horário!
+            <!-- HISTÓRICO OU SUGESTÕES PARA O PRIMEIRO AGENDAMENTO -->
+            <div v-if="clientAccount.appointments.length === 0" class="glass-card onboarding-empty">
+              <div class="oe-head">
+                <div>
+                  <h3>Comece seu histórico na {{ shop.name }}</h3>
+                  <p>
+                    Você ainda não reservou nenhum horário por aqui. Escolha um dos serviços abaixo para agendar em segundos:
+                  </p>
+                </div>
+                <button type="button" class="cta-gold" @click="resetForNewBooking">
+                  <CalendarPlus :size="14" /> Ver agenda completa
+                </button>
+              </div>
+
+              <div v-if="services.length > 0" class="quick-srv-grid">
+                <button
+                  v-for="srv in services.slice(0, 4)"
+                  :key="srv.id"
+                  type="button"
+                  class="quick-srv-card"
+                  @click="quickBookService(srv.id)"
+                >
+                  <div class="qsc-thumb">
+                    <img v-if="srv.image_url" :src="srv.image_url" :alt="srv.name" />
+                    <Scissors v-else :size="16" class="brand-txt" />
+                  </div>
+                  <div class="qsc-info">
+                    <strong>{{ srv.name }}</strong>
+                    <span>{{ srv.duration_minutes }} min · <b class="brand-txt">{{ formatMoney(srv.price_cents) }}</b></span>
+                  </div>
+                  <ArrowRight :size="15" class="brand-txt" />
+                </button>
+              </div>
             </div>
 
-            <div v-else class="hist-list">
-              <article v-for="a in clientAccount.appointments" :key="a.id" class="glass-card hist-card">
-                <div class="hist-main">
-                  <div v-if="a.service_image" class="hist-thumb">
-                    <img :src="a.service_image" :alt="a.service_name" />
-                  </div>
-                  <div v-else class="hist-thumb placeholder">
-                    <Scissors :size="18" class="brand-txt" />
-                  </div>
-                  <div class="hist-info">
-                    <div class="hist-top">
-                      <span class="hist-date">{{ formatFullDateTime(a.scheduled_at) }}</span>
-                      <span class="status-pill" :class="a.status">{{ apptStatusLabel(a.status) }}</span>
+            <template v-else>
+              <div class="hist-toolbar">
+                <h3>Histórico Completo</h3>
+                <div class="hist-filters">
+                  <button type="button" :class="{ active: historyFilter === 'all' }" @click="historyFilter = 'all'">
+                    Todos ({{ clientAccount.appointments.length }})
+                  </button>
+                  <button type="button" :class="{ active: historyFilter === 'upcoming' }" @click="historyFilter = 'upcoming'">
+                    Próximos
+                  </button>
+                  <button type="button" :class="{ active: historyFilter === 'completed' }" @click="historyFilter = 'completed'">
+                    Concluídos
+                  </button>
+                  <button type="button" :class="{ active: historyFilter === 'cancelled' }" @click="historyFilter = 'cancelled'">
+                    Cancelados
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="filteredClientAppointments.length === 0" class="glass-card empty-box">
+                Nenhum agendamento encontrado nesse filtro.
+              </div>
+
+              <div v-else class="hist-list">
+                <article v-for="a in filteredClientAppointments" :key="a.id" class="glass-card hist-card">
+                  <div class="hist-main">
+                    <div v-if="a.service_image" class="hist-thumb">
+                      <img :src="a.service_image" :alt="a.service_name" />
                     </div>
-                    <h3>{{ a.service_name }}</h3>
-                    <p class="hist-sub">
-                      Com <strong>{{ a.barber_name }}</strong> · {{ a.duration_minutes }} min ·
-                      <strong class="brand-txt">{{ formatMoney(a.price_cents) }}</strong>
-                    </p>
-                    <p v-if="a.rejection_reason" class="reject-note">Motivo informado: {{ a.rejection_reason }}</p>
+                    <div v-else class="hist-thumb placeholder">
+                      <Scissors :size="18" class="brand-txt" />
+                    </div>
+                    <div class="hist-info">
+                      <div class="hist-top">
+                        <span class="hist-date">{{ formatFullDateTime(a.scheduled_at) }}</span>
+                        <span class="status-pill" :class="a.status">{{ apptStatusLabel(a.status) }}</span>
+                      </div>
+                      <h3>{{ a.service_name }}</h3>
+                      <p class="hist-sub">
+                        Com <strong>{{ a.barber_name }}</strong> · {{ a.duration_minutes }} min ·
+                        <strong class="brand-txt">{{ formatMoney(a.price_cents) }}</strong>
+                      </p>
+                      <p v-if="a.notes" class="hist-note">Obs.: {{ a.notes }}</p>
+                      <p v-if="a.rejection_reason" class="reject-note">Motivo informado: {{ a.rejection_reason }}</p>
+                    </div>
                   </div>
-                </div>
 
-                <div class="hist-actions">
-                  <button
-                    v-if="a.status === 'pending' || a.status === 'confirmed'"
-                    type="button"
-                    class="btn-danger-ghost"
-                    :disabled="cancellingId === a.id"
-                    @click="handleCancelOwnAppointment(a.id)"
-                  >
-                    <XCircle :size="13" />
-                    <span>{{ cancellingId === a.id ? 'Cancelando...' : 'Cancelar' }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="btn-glass sm"
-                    @click="
-                      () => {
-                        selectedServiceId = a.service_id
-                        selectedBarberId = a.barber_id
-                        step = 3
-                        activeView = 'book'
-                        scrollToSection('agendar')
-                      }
-                    "
-                  >
-                    <CalendarPlus :size="13" />
-                    <span>Repetir</span>
-                  </button>
-                </div>
-              </article>
-            </div>
+                  <div class="hist-actions">
+                    <button
+                      v-if="a.status === 'pending' || a.status === 'confirmed'"
+                      type="button"
+                      class="btn-danger-ghost"
+                      :disabled="cancellingId === a.id"
+                      @click="handleCancelOwnAppointment(a.id)"
+                    >
+                      <XCircle :size="13" />
+                      <span>{{ cancellingId === a.id ? 'Cancelando...' : 'Cancelar' }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-glass sm"
+                      @click="
+                        () => {
+                          selectedServiceId = a.service_id
+                          selectedBarberId = a.barber_id
+                          step = 3
+                          activeView = 'book'
+                          scrollToSection('agendar')
+                        }
+                      "
+                    >
+                      <CalendarPlus :size="13" />
+                      <span>Repetir</span>
+                    </button>
+                  </div>
+                </article>
+              </div>
+            </template>
           </template>
         </section>
 
@@ -1861,6 +2101,13 @@ function resetForNewBooking() {
   font-family: inherit;
   cursor: pointer;
   padding: 0;
+  border-radius: 999px;
+  outline: none;
+}
+
+.logged-profile-btn:focus-visible,
+.out-ico:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 60%, transparent);
 }
 
 .mini-av {
@@ -3295,17 +3542,167 @@ function resetForNewBooking() {
   font-weight: 800;
 }
 
+.acc-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.client-profile-banner {
+  padding: 1.2rem 1.35rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.cpb-left {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.cpb-avatar {
+  width: 62px;
+  height: 62px;
+  border-radius: 999px;
+  overflow: hidden;
+  padding: 0;
+  border: 2px solid color-mix(in srgb, var(--brand) 70%, transparent);
+  background: color-mix(in srgb, var(--brand) 18%, #101010);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  font-size: 1.15rem;
+  font-weight: 800;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.cpb-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cpb-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  min-width: 0;
+}
+
+.cpb-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.cpb-title-row h2 {
+  margin: 0;
+  font-size: 1.12rem;
+  font-weight: 800;
+}
+
+.provider-badge {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink-muted);
+}
+
+.cpb-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.cpb-phone {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: #e9e4da;
+}
+
+.cpb-nudge {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--brand);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cpb-notes {
+  margin: 0.1rem 0 0;
+  font-size: 0.78rem;
+  color: rgba(242, 238, 230, 0.72);
+}
+
+.next-appt-spotlight {
+  padding: 1.2rem 1.35rem;
+  border-color: color-mix(in srgb, var(--brand) 44%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.nas-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.nas-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.nas-body h3 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.nas-body p {
+  margin: 0.25rem 0 0;
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+}
+
+.nas-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .acc-kpis {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.85rem;
 }
 
 .acc-kpi {
-  padding: 1.15rem 1.25rem;
+  padding: 1.1rem 1.2rem;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.32rem;
 }
 
 .acc-kpi.gold-accent {
@@ -3316,13 +3713,179 @@ function resetForNewBooking() {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   color: var(--ink-muted);
 }
 
 .acc-kpi strong {
-  font-size: 1.55rem;
+  font-size: 1.42rem;
   font-weight: 800;
+  line-height: 1.15;
+}
+
+.acc-kpi small {
+  font-size: 0.73rem;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.kpi-muted-val {
+  color: var(--ink-muted);
+}
+
+.fav-barber-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.fav-av {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--brand) 20%, #111);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  font-size: 0.68rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.fav-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.onboarding-empty {
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.oe-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.oe-head h3 {
+  margin: 0;
+  font-size: 1.12rem;
+}
+
+.oe-head p {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+  max-width: 560px;
+}
+
+.quick-srv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.quick-srv-card {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.8rem 0.95rem;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(16, 16, 16, 0.82);
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+
+.quick-srv-card:hover {
+  border-color: color-mix(in srgb, var(--brand) 65%, transparent);
+  transform: translateY(-2px);
+}
+
+.qsc-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0b0b0b;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.qsc-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.qsc-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+
+.qsc-info strong {
+  font-size: 0.9rem;
+}
+
+.qsc-info span {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.hist-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.hist-toolbar h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.hist-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.hist-filters button {
+  padding: 0.38rem 0.78rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(14, 14, 14, 0.78);
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hist-filters button.active {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 16%, #101010);
+  color: var(--brand);
+}
+
+.hist-note {
+  margin: 0.15rem 0 0;
+  font-size: 0.76rem;
+  color: rgba(242, 238, 230, 0.62);
 }
 
 .hist-list {
@@ -3538,10 +4101,18 @@ function resetForNewBooking() {
   .closing-grid {
     grid-template-columns: 1fr;
   }
+
+  .acc-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 720px) {
   .hide-sm {
+    display: none !important;
+  }
+
+  .hide-xs {
     display: none !important;
   }
 
@@ -3602,7 +4173,8 @@ function resetForNewBooking() {
   .services-list,
   .barbers-pick-grid,
   .form-grid,
-  .acc-kpis {
+  .acc-kpis,
+  .quick-srv-grid {
     grid-template-columns: 1fr;
   }
 

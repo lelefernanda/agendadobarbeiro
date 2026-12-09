@@ -45,25 +45,56 @@ export default defineEventHandler(async (event) => {
   // Busca cadastro do cliente nesta barbearia
   const { data: clientRow } = await adminClient
     .from('clients')
-    .select('id, full_name, phone_whatsapp, email')
+    .select('id, full_name, phone_whatsapp, email, notes, avatar_url, created_at')
     .eq('barbershop_id', shop.id)
     .eq('auth_user_id', authUser.id)
     .maybeSingle()
 
-  const meta = (authUser.user_metadata || {}) as Record<string, string | undefined>
+  const meta = (authUser.user_metadata || {}) as Record<string, unknown>
+  const appMeta = (authUser.app_metadata || {}) as { provider?: string; providers?: string[] }
+  const avatarRemoved = meta.avatar_removed === true
+
+  const resolvedAvatar = avatarRemoved
+    ? null
+    : clientRow?.avatar_url ||
+      (typeof meta.custom_avatar_url === 'string' && meta.custom_avatar_url) ||
+      (typeof meta.avatar_url === 'string' && meta.avatar_url) ||
+      (typeof meta.picture === 'string' && meta.picture) ||
+      null
+
   const clientInfo = {
     id: clientRow?.id ?? null,
-    full_name: clientRow?.full_name || meta.full_name || meta.name || '',
-    phone_whatsapp: clientRow?.phone_whatsapp || meta.phone_whatsapp || '',
-    email: clientRow?.email || authUser.email || '',
-    avatar_url: meta.avatar_url || meta.picture || null,
+    auth_user_id: authUser.id,
+    full_name:
+      clientRow?.full_name ||
+      (typeof meta.full_name === 'string' ? meta.full_name : '') ||
+      (typeof meta.name === 'string' ? meta.name : '') ||
+      '',
+    phone_whatsapp:
+      clientRow?.phone_whatsapp ||
+      (typeof meta.phone_whatsapp === 'string' ? meta.phone_whatsapp : '') ||
+      '',
+    email: authUser.email || clientRow?.email || '',
+    notes: clientRow?.notes || (typeof meta.cut_notes === 'string' ? meta.cut_notes : '') || '',
+    avatar_url: resolvedAvatar,
+    provider: appMeta.provider || 'email',
+    providers: Array.isArray(appMeta.providers) ? appMeta.providers : [appMeta.provider || 'email'],
+    created_at: clientRow?.created_at || authUser.created_at || null,
   }
 
   if (!clientRow) {
     return {
       client: clientInfo,
       appointments: [],
-      stats: { totalCount: 0, completedCount: 0, totalSpentCents: 0 },
+      stats: {
+        totalCount: 0,
+        pendingCount: 0,
+        confirmedCount: 0,
+        completedCount: 0,
+        totalSpentCents: 0,
+        favoriteBarber: null,
+        favoriteService: null,
+      },
     }
   }
 
@@ -102,15 +133,52 @@ export default defineEventHandler(async (event) => {
   })
 
   const completed = enriched.filter((a) => a.status === 'completed')
+  const pendingCount = enriched.filter((a) => a.status === 'pending').length
+  const confirmedCount = enriched.filter((a) => a.status === 'confirmed').length
   const totalSpentCents = completed.reduce((acc, a) => acc + a.price_cents, 0)
+
+  // Calcula barbeiro e serviço favoritos (entre agendamentos não cancelados)
+  const validAppts = enriched.filter((a) => a.status !== 'cancelled' && a.status !== 'no_show')
+
+  const barberCounts = new Map<string, { name: string; avatar_url: string | null; count: number }>()
+  const serviceCounts = new Map<string, { name: string; count: number }>()
+
+  for (const a of validAppts) {
+    const prevB = barberCounts.get(a.barber_id)
+    barberCounts.set(a.barber_id, {
+      name: a.barber_name,
+      avatar_url: a.barber_avatar,
+      count: (prevB?.count ?? 0) + 1,
+    })
+
+    const prevS = serviceCounts.get(a.service_id)
+    serviceCounts.set(a.service_id, {
+      name: a.service_name,
+      count: (prevS?.count ?? 0) + 1,
+    })
+  }
+
+  let favoriteBarber: { name: string; avatar_url: string | null; count: number } | null = null
+  for (const val of barberCounts.values()) {
+    if (!favoriteBarber || val.count > favoriteBarber.count) favoriteBarber = val
+  }
+
+  let favoriteService: { name: string; count: number } | null = null
+  for (const val of serviceCounts.values()) {
+    if (!favoriteService || val.count > favoriteService.count) favoriteService = val
+  }
 
   return {
     client: clientInfo,
     appointments: enriched,
     stats: {
       totalCount: enriched.length,
+      pendingCount,
+      confirmedCount,
       completedCount: completed.length,
       totalSpentCents,
+      favoriteBarber,
+      favoriteService,
     },
   }
 })
