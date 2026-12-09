@@ -27,7 +27,7 @@ import {
   X,
   XCircle,
 } from 'lucide-vue-next'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import ClientAuthModal from '~/components/client/ClientAuthModal.vue'
 import GoldSparklesBackground from '~/components/landing/GoldSparklesBackground.vue'
 import { useSupabase } from '~/composables/useSupabase'
@@ -421,8 +421,28 @@ async function handleCancelOwnAppointment(id: string) {
   }
 }
 
+let authSub: { unsubscribe: () => void } | null = null
+
 onMounted(async () => {
   await loadClientSession()
+  const supabase = useSupabase()
+  const { data } = supabase.auth.onAuthStateChange(async (event, session) => {
+    if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+      if (session?.access_token && session.access_token !== clientSessionToken.value) {
+        await loadClientSession()
+      }
+      authModalOpen.value = false
+    } else if (event === 'SIGNED_OUT') {
+      clientSessionToken.value = null
+      clientAccount.value = null
+    }
+  })
+  authSub = data.subscription
+})
+
+onUnmounted(() => {
+  authSub?.unsubscribe()
+  authSub = null
 })
 
 function computeSlotsForDay(barber: PublicBarber, srv: PublicService, dateKey: string) {
