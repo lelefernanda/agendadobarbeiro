@@ -15,13 +15,13 @@ const emit = defineEmits<{
 }>()
 
 const dayOptions = [
-  { num: 0, label: 'Dom', full: 'Domingo' },
   { num: 1, label: 'Seg', full: 'Segunda' },
   { num: 2, label: 'Ter', full: 'Terça' },
   { num: 3, label: 'Qua', full: 'Quarta' },
   { num: 4, label: 'Qui', full: 'Quinta' },
   { num: 5, label: 'Sex', full: 'Sexta' },
   { num: 6, label: 'Sáb', full: 'Sábado' },
+  { num: 0, label: 'Dom', full: 'Domingo' },
 ]
 
 const saving = ref(false)

@@ -78,17 +78,23 @@ const cashSummary = computed(() => {
 
 const completedCount = computed(() => filteredAppts.value.filter((a) => a.status === 'completed').length)
 
-// Gráfico dos últimos 7 dias (entradas diárias)
-const last7DaysBars = computed(() => {
-  const days: Array<{ key: string; label: string; income: number; expense: number }> = []
+// Gráfico da semana atual em ordem fixa: Seg -> Ter -> Qua -> Qui -> Sex -> Sáb -> Dom
+const weekDayLabels = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
+
+const currentWeekBars = computed(() => {
   const now = new Date()
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(now)
-    d.setDate(now.getDate() - i)
+  const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`
+  const diffToMonday = (now.getDay() + 6) % 7
+  const monday = new Date(now)
+  monday.setDate(now.getDate() - diffToMonday)
+  monday.setHours(0, 0, 0, 0)
+
+  const days = weekDayLabels.map((label, idx) => {
+    const d = new Date(monday)
+    d.setDate(monday.getDate() + idx)
     const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
-    const label = d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')
-    days.push({ key, label, income: 0, expense: 0 })
-  }
+    return { key, label, income: 0, expense: 0, isToday: key === todayKey }
+  })
 
   for (const t of props.cashTransactions) {
     const d = new Date(t.occurred_at)
@@ -199,8 +205,8 @@ function initialsOf(name: string): string {
       <div class="exec-card">
         <div class="card-head">
           <div>
-            <h3>Faturamento dos Últimos 7 Dias</h3>
-            <p>Entradas registradas no fluxo de caixa desta unidade</p>
+            <h3>Faturamento da Semana (Seg a Dom)</h3>
+            <p>Entradas registradas no fluxo de caixa desta unidade na semana atual</p>
           </div>
           <button type="button" class="link-btn" @click="emit('navigateTab', 'cash')">
             Abrir Caixa <ArrowRight :size="13" />
@@ -208,12 +214,12 @@ function initialsOf(name: string): string {
         </div>
 
         <div class="bars-chart">
-          <div v-for="bar in last7DaysBars" :key="bar.key" class="bar-col">
+          <div v-for="bar in currentWeekBars" :key="bar.key" class="bar-col">
             <span class="bar-val">{{ bar.income > 0 ? formatMoney(bar.income).replace('R$\u00A0', 'R$') : '—' }}</span>
             <div class="bar-track">
               <div class="bar-fill" :class="{ empty: bar.income === 0 }" :style="{ height: `${bar.heightPct}%` }" />
             </div>
-            <span class="bar-day">{{ bar.label }}</span>
+            <span class="bar-day" :class="{ today: bar.isToday }">{{ bar.label }}</span>
           </div>
         </div>
       </div>
@@ -528,7 +534,11 @@ function initialsOf(name: string): string {
 .bar-day {
   font-size: 0.7rem;
   color: var(--ink-dim);
-  text-transform: capitalize;
+}
+
+.bar-day.today {
+  color: var(--gold-light);
+  font-weight: 700;
 }
 
 .team-stack,

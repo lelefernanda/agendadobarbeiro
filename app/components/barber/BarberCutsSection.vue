@@ -54,17 +54,23 @@ const averageTicket = computed(() =>
   completedInPeriod.value.length > 0 ? Math.round(totalRevenue.value / completedInPeriod.value.length) : 0,
 )
 
-// Gráfico dos últimos 7 dias (produção individual)
-const last7Days = computed(() => {
-  const days: Array<{ key: string; label: string; count: number; cents: number }> = []
+// Gráfico da semana atual em ordem fixa: Seg -> Ter -> Qua -> Qui -> Sex -> Sáb -> Dom
+const weekDayLabels = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
+
+const currentWeekDays = computed(() => {
   const now = new Date()
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(now)
-    d.setDate(now.getDate() - i)
+  const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`
+  const diffToMonday = (now.getDay() + 6) % 7
+  const monday = new Date(now)
+  monday.setDate(now.getDate() - diffToMonday)
+  monday.setHours(0, 0, 0, 0)
+
+  const days = weekDayLabels.map((label, idx) => {
+    const d = new Date(monday)
+    d.setDate(monday.getDate() + idx)
     const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
-    const label = d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')
-    days.push({ key, label, count: 0, cents: 0 })
-  }
+    return { key, label, count: 0, cents: 0, isToday: key === todayKey }
+  })
 
   for (const a of props.appointments) {
     if (a.status !== 'completed') continue
@@ -122,20 +128,20 @@ const activeServices = computed(() => props.services.filter((s) => s.active))
       </div>
     </section>
 
-    <!-- Gráfico 7 dias -->
+    <!-- Gráfico da Semana (Seg a Dom) -->
     <section class="panel-box">
       <div class="box-head">
-        <h3>Meus Últimos 7 Dias</h3>
-        <p>Total de cortes concluídos por você em cada dia</p>
+        <h3>Minha Semana (Seg a Dom)</h3>
+        <p>Total de cortes concluídos por você em cada dia da semana atual</p>
       </div>
 
       <div class="bars-chart">
-        <div v-for="bar in last7Days" :key="bar.key" class="bar-col">
+        <div v-for="bar in currentWeekDays" :key="bar.key" class="bar-col">
           <span class="bar-val">{{ bar.count > 0 ? `${bar.count}x` : '—' }}</span>
           <div class="bar-track">
             <div class="bar-fill" :class="{ empty: bar.cents === 0 }" :style="{ height: `${bar.heightPct}%` }" />
           </div>
-          <span class="bar-day">{{ bar.label }}</span>
+          <span class="bar-day" :class="{ today: bar.isToday }">{{ bar.label }}</span>
         </div>
       </div>
     </section>
@@ -350,7 +356,11 @@ const activeServices = computed(() => props.services.filter((s) => s.active))
 .bar-day {
   font-size: 0.7rem;
   color: var(--ink-dim);
-  text-transform: capitalize;
+}
+
+.bar-day.today {
+  color: var(--gold-light);
+  font-weight: 700;
 }
 
 .history-list {
