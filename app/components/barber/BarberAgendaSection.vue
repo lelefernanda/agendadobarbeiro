@@ -31,7 +31,7 @@ const emit = defineEmits<{
   (e: 'clearPreselect'): void
 }>()
 
-const filterMode = ref<'today' | 'upcoming' | 'week' | 'completed' | 'all'>('today')
+const filterMode = ref<'pending' | 'today' | 'upcoming' | 'week' | 'completed' | 'all'>('today')
 const showNewForm = ref(false)
 const clientMode = ref<'existing' | 'new'>('new')
 const saving = ref(false)
@@ -119,6 +119,8 @@ const monthStats = computed(() => {
   return { count: completed.length, revenue }
 })
 
+const pendingApptsCount = computed(() => props.appointments.filter((a) => a.status === 'pending').length)
+
 const filteredAppointments = computed(() => {
   const now = new Date()
   const startOfToday = new Date(now)
@@ -128,6 +130,7 @@ const filteredAppointments = computed(() => {
 
   const list = props.appointments.filter((a) => {
     const d = new Date(a.scheduled_at)
+    if (filterMode.value === 'pending') return a.status === 'pending'
     if (filterMode.value === 'today') return isSameDay(d, now)
     if (filterMode.value === 'upcoming') return d >= startOfToday && a.status !== 'cancelled' && a.status !== 'completed'
     if (filterMode.value === 'week') return d >= startOfToday && d <= endOfWeek && a.status !== 'cancelled'
@@ -144,16 +147,25 @@ const filteredAppointments = computed(() => {
 function statusLabel(status: AppointmentRow['status']): string {
   if (status === 'completed') return 'Concluído'
   if (status === 'confirmed') return 'Confirmado'
-  if (status === 'pending') return 'Pendente'
+  if (status === 'pending') return 'Aguardando confirmação'
   if (status === 'no_show') return 'Faltou'
-  return 'Cancelado'
+  return 'Recusado / Cancelado'
 }
 
 async function updateStatus(appt: AppointmentRow, next: AppointmentRow['status']) {
+  let reason: string | null | undefined = undefined
+  if (next === 'cancelled' && appt.status === 'pending') {
+    const input = window.prompt('Motivo da recusa para o cliente (opcional):', '')
+    if (input === null) return
+    reason = input.trim() || null
+  }
+  const patch: Record<string, unknown> = { status: next }
+  if (reason !== undefined) patch.rejection_reason = reason
+
   const supabase = useSupabase()
-  const { error } = await supabase.from('appointments').update({ status: next }).eq('id', appt.id)
+  const { error } = await supabase.from('appointments').update(patch).eq('id', appt.id)
   if (!error) {
-    emit('changed', `Horário marcado como ${statusLabel(next)}.`)
+    emit('changed', next === 'confirmed' ? 'Agendamento aceito e confirmado!' : `Horário marcado como ${statusLabel(next)}.`)
   }
 }
 
@@ -245,8 +257,21 @@ async function handleCreateWalkIn() {
     </section>
 
     <section class="panel-box">
+      <div v-if="pendingApptsCount > 0" class="pending-alert">
+        <span><strong>{{ pendingApptsCount }} novo(s) pedido(s)</strong> de agendamento aguardando você aceitar ou recusar!</span>
+        <button type="button" class="act-btn gold" @click="filterMode = 'pending'">Ver pendentes</button>
+      </div>
+
       <div class="toolbar">
         <div class="filter-pills">
+          <button
+            v-if="pendingApptsCount > 0"
+            type="button"
+            :class="{ active: filterMode === 'pending' }"
+            @click="filterMode = 'pending'"
+          >
+            Pendentes ({{ pendingApptsCount }})
+          </button>
           <button type="button" :class="{ active: filterMode === 'today' }" @click="filterMode = 'today'">Hoje</button>
           <button type="button" :class="{ active: filterMode === 'upcoming' }" @click="filterMode = 'upcoming'">Próximos</button>
           <button type="button" :class="{ active: filterMode === 'week' }" @click="filterMode = 'week'">7 dias</button>
@@ -364,13 +389,21 @@ async function handleCreateWalkIn() {
             <button
               v-if="appt.status === 'pending'"
               type="button"
-              class="act-btn gold"
+              class="act-btn ok"
               @click="updateStatus(appt, 'confirmed')"
             >
-              <CheckCircle2 :size="13" /> Confirmar
+              <CheckCircle2 :size="13" /> Aceitar Horário
             </button>
             <button
-              v-if="appt.status !== 'completed' && appt.status !== 'cancelled'"
+              v-if="appt.status === 'pending'"
+              type="button"
+              class="act-btn danger"
+              @click="updateStatus(appt, 'cancelled')"
+            >
+              <XCircle :size="13" /> Recusar
+            </button>
+            <button
+              v-if="appt.status === 'confirmed'"
               type="button"
               class="act-btn ok"
               @click="updateStatus(appt, 'completed')"
@@ -378,7 +411,7 @@ async function handleCreateWalkIn() {
               <CheckCircle2 :size="13" /> Concluir Corte
             </button>
             <button
-              v-if="appt.status !== 'completed' && appt.status !== 'cancelled' && appt.status !== 'no_show'"
+              v-if="appt.status === 'confirmed'"
               type="button"
               class="act-btn warn"
               @click="updateStatus(appt, 'no_show')"
@@ -386,7 +419,7 @@ async function handleCreateWalkIn() {
               Faltou
             </button>
             <button
-              v-if="appt.status !== 'completed' && appt.status !== 'cancelled'"
+              v-if="appt.status === 'confirmed'"
               type="button"
               class="act-btn danger"
               @click="updateStatus(appt, 'cancelled')"
@@ -802,6 +835,20 @@ async function handleCreateWalkIn() {
   font-size: 0.85rem;
   border: 1px dashed rgba(255, 255, 255, 0.1);
   border-radius: 12px;
+}
+
+.pending-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.82rem 1rem;
+  border-radius: 11px;
+  background: rgba(240, 194, 107, 0.1);
+  border: 1px solid rgba(240, 194, 107, 0.42);
+  color: #f0c26b;
+  font-size: 0.84rem;
 }
 
 .spin {

@@ -15,6 +15,13 @@ function onlyDigits(val: string): string {
   return val.replace(/\D/g, '')
 }
 
+function toLocalDateKey(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 export default defineEventHandler(async (event) => {
   const config = useRuntimeConfig()
   const supabaseUrl = config.public.supabaseUrl
@@ -26,6 +33,22 @@ export default defineEventHandler(async (event) => {
       statusMessage: 'Agendamento online temporariamente indisponível. Tente novamente em instantes.',
     })
   }
+
+  const authHeader = getHeader(event, 'authorization') || ''
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+  if (!token) {
+    throw createError({ statusCode: 401, statusMessage: 'Faça login ou crie sua conta para agendar seu horário.' })
+  }
+
+  const adminClient = createClient<Database>(supabaseUrl, secretKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  })
+
+  const { data: userData, error: userErr } = await adminClient.auth.getUser(token)
+  if (userErr || !userData.user) {
+    throw createError({ statusCode: 401, statusMessage: 'Sua sessão expirou. Faça login novamente.' })
+  }
+  const authUser = userData.user
 
   const body = await readBody<PublicBookBody>(event)
   const slug = body?.slug?.trim().toLowerCase() || ''
@@ -47,10 +70,6 @@ export default defineEventHandler(async (event) => {
   if (startDate.getTime() < Date.now() - 5 * 60 * 1000) {
     throw createError({ statusCode: 400, statusMessage: 'Escolha um horário futuro para agendar.' })
   }
-
-  const adminClient = createClient<Database>(supabaseUrl, secretKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  })
 
   // 1. Confirma barbearia ativa pelo slug
   const { data: shop } = await adminClient
@@ -76,10 +95,10 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Serviço indisponível nesta barbearia.' })
   }
 
-  // 3. Confirma barbeiro ativo pertencente a ESTA barbearia
+  // 3. Confirma barbeiro ativo pertencente a ESTA barbearia + verifica dia de folga / data bloqueada
   const { data: barber } = await adminClient
     .from('barbershop_barbers')
-    .select('id, barber_id, display_name, access_status')
+    .select('id, barber_id, display_name, work_days, blocked_dates, access_status')
     .eq('barbershop_id', shop.id)
     .eq('barber_id', body.barber_id)
     .eq('access_status', 'active')
@@ -87,6 +106,11 @@ export default defineEventHandler(async (event) => {
 
   if (!barber) {
     throw createError({ statusCode: 400, statusMessage: 'Profissional indisponível nesta barbearia.' })
+  }
+
+  const dateKey = toLocalDateKey(startDate)
+  if ((barber.blocked_dates ?? []).includes(dateKey)) {
+    throw createError({ statusCode: 409, statusMessage: 'Este profissional não está atendendo nesta data.' })
   }
 
   // 4. Verifica conflito de horário para este barbeiro
@@ -118,35 +142,67 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  // 5. Reaproveita cliente pelo WhatsApp dentro DESTA barbearia ou cria um novo
-  const { data: existingClients } = await adminClient
+  // 5. Vincula ou cria o cadastro do cliente dentro DESTA barbearia com auth_user_id
+  const { data: byAuth } = await adminClient
     .from('clients')
     .select('id, full_name, phone_whatsapp')
     .eq('barbershop_id', shop.id)
+    .eq('auth_user_id', authUser.id)
+    .maybeSingle()
 
-  const matchedClient = (existingClients ?? []).find((c) => onlyDigits(c.phone_whatsapp) === phoneDigits)
-  let clientId = matchedClient?.id ?? ''
+  let clientId = byAuth?.id ?? ''
 
-  if (!clientId) {
-    const { data: createdClient, error: cliErr } = await adminClient
+  if (clientId) {
+    await adminClient
       .from('clients')
-      .insert({
-        barbershop_id: shop.id,
+      .update({
         full_name: clientName,
         phone_whatsapp: clientPhone,
+        email: authUser.email ?? null,
       })
-      .select('id')
-      .single()
+      .eq('id', clientId)
+  } else {
+    const { data: shopClients } = await adminClient
+      .from('clients')
+      .select('id, phone_whatsapp, auth_user_id')
+      .eq('barbershop_id', shop.id)
 
-    if (cliErr || !createdClient) {
-      throw createError({ statusCode: 400, statusMessage: 'Erro ao registrar seus dados de cliente.' })
+    const matchedByPhone = (shopClients ?? []).find(
+      (c) => !c.auth_user_id && onlyDigits(c.phone_whatsapp) === phoneDigits,
+    )
+
+    if (matchedByPhone) {
+      clientId = matchedByPhone.id
+      await adminClient
+        .from('clients')
+        .update({
+          auth_user_id: authUser.id,
+          full_name: clientName,
+          phone_whatsapp: clientPhone,
+          email: authUser.email ?? null,
+        })
+        .eq('id', clientId)
+    } else {
+      const { data: createdClient, error: cliErr } = await adminClient
+        .from('clients')
+        .insert({
+          barbershop_id: shop.id,
+          auth_user_id: authUser.id,
+          full_name: clientName,
+          phone_whatsapp: clientPhone,
+          email: authUser.email ?? null,
+        })
+        .select('id')
+        .single()
+
+      if (cliErr || !createdClient) {
+        throw createError({ statusCode: 400, statusMessage: 'Erro ao registrar seus dados de cliente.' })
+      }
+      clientId = createdClient.id
     }
-    clientId = createdClient.id
-  } else if (matchedClient && matchedClient.full_name !== clientName) {
-    await adminClient.from('clients').update({ full_name: clientName }).eq('id', clientId)
   }
 
-  // 6. Grava o agendamento confirmado no Supabase
+  // 6. Grava o agendamento como PENDENTE (aguardando o barbeiro/dono aceitar ou recusar!)
   const { data: appt, error: apptErr } = await adminClient
     .from('appointments')
     .insert({
@@ -157,10 +213,10 @@ export default defineEventHandler(async (event) => {
       scheduled_at: startDate.toISOString(),
       duration_minutes: srv.duration_minutes,
       price_cents: srv.price_cents,
-      status: 'confirmed',
+      status: 'pending',
       notes: body.notes?.trim() || null,
     })
-    .select('id, scheduled_at, duration_minutes, price_cents')
+    .select('id, scheduled_at, duration_minutes, price_cents, status')
     .single()
 
   if (apptErr || !appt) {
@@ -174,6 +230,7 @@ export default defineEventHandler(async (event) => {
       scheduled_at: appt.scheduled_at,
       duration_minutes: appt.duration_minutes,
       price_cents: appt.price_cents,
+      status: appt.status,
       service_name: srv.name,
       barber_name: barber.display_name,
       client_name: clientName,

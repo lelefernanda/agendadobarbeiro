@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  CalendarOff,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -8,7 +9,9 @@ import {
   List,
   Loader2,
   MessageCircle,
+  Plus,
   Save,
+  Scissors,
   Search,
   UserPlus,
   Users,
@@ -16,6 +19,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import OwnerRequestBarberModal from '~/components/owner/OwnerRequestBarberModal.vue'
+import { useAuth } from '~/composables/useAuth'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
 
@@ -37,6 +41,33 @@ const emit = defineEmits<{
   (e: 'changed', message: string): void
 }>()
 
+const { profile: ownerProfile } = useAuth()
+const activatingSelf = ref(false)
+const ownerAlreadyBarber = computed(
+  () => !!ownerProfile.value && props.barbers.some((b) => b.barber_id === ownerProfile.value!.id),
+)
+
+async function activateOwnerAsBarber() {
+  if (!ownerProfile.value || ownerAlreadyBarber.value || activatingSelf.value) return
+  activatingSelf.value = true
+  try {
+    const supabase = useSupabase()
+    const { error } = await supabase.from('barbershop_barbers').insert({
+      barbershop_id: props.shop.id,
+      barber_id: ownerProfile.value.id,
+      display_name: ownerProfile.value.full_name,
+      avatar_url: ownerProfile.value.avatar_url,
+      specialty: 'Proprietário & Barbeiro',
+      access_status: 'active',
+    })
+    if (!error) {
+      emit('changed', 'Sua cadeira de atendimento foi ativada! Agora os clientes podem agendar com você também.')
+    }
+  } finally {
+    activatingSelf.value = false
+  }
+}
+
 const dayOptions = [
   { id: 1, label: 'Seg' },
   { id: 2, label: 'Ter' },
@@ -57,6 +88,7 @@ const requestModalOpen = ref(false)
 
 const editingBarber = ref<BarberLinkRow | null>(null)
 const savingSchedule = ref(false)
+const newBlockedDate = ref('')
 const editForm = reactive({
   specialty: '',
   work_days: [] as number[],
@@ -64,6 +96,7 @@ const editForm = reactive({
   work_end: '19:00',
   lunch_start: '12:00',
   lunch_end: '13:00',
+  blocked_dates: [] as string[],
 })
 
 watch([search, statusFilter, dayFilter, sortBy, () => props.shop.id], () => {
@@ -160,6 +193,25 @@ function openEditModal(barber: BarberLinkRow) {
   editForm.work_end = barber.work_end.slice(0, 5)
   editForm.lunch_start = (barber.lunch_start || '12:00').slice(0, 5)
   editForm.lunch_end = (barber.lunch_end || '13:00').slice(0, 5)
+  editForm.blocked_dates = [...(barber.blocked_dates || [])].sort()
+  newBlockedDate.value = ''
+}
+
+function addBlockedDate() {
+  if (!newBlockedDate.value) return
+  if (!editForm.blocked_dates.includes(newBlockedDate.value)) {
+    editForm.blocked_dates = [...editForm.blocked_dates, newBlockedDate.value].sort()
+  }
+  newBlockedDate.value = ''
+}
+
+function removeBlockedDate(dateStr: string) {
+  editForm.blocked_dates = editForm.blocked_dates.filter((d) => d !== dateStr)
+}
+
+function formatBrDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-')
+  return d && m && y ? `${d}/${m}/${y}` : isoDate
 }
 
 function toggleDay(dayId: number) {
@@ -184,6 +236,7 @@ async function handleSaveSchedule() {
         work_end: editForm.work_end,
         lunch_start: editForm.lunch_start || null,
         lunch_end: editForm.lunch_end || null,
+        blocked_dates: editForm.blocked_dates,
       })
       .eq('id', editingBarber.value.id)
 
@@ -221,6 +274,19 @@ function waDirect(phone: string, text = ''): string {
         <strong class="gold">{{ workingTodayCount }}</strong>
       </div>
     </section>
+
+    <!-- Banner opcional para o Dono que também corta cabelo nesta unidade -->
+    <div v-if="!ownerAlreadyBarber" class="owner-chair-banner">
+      <div>
+        <strong><Scissors :size="14" /> Você também corta cabelo nesta barbearia?</strong>
+        <p>Ative sua própria cadeira para aparecer como profissional disponível na página de agendamento desta unidade.</p>
+      </div>
+      <button type="button" class="act-btn gold" :disabled="activatingSelf" @click="activateOwnerAsBarber">
+        <Loader2 v-if="activatingSelf" :size="14" class="spin" />
+        <Plus v-else :size="14" />
+        <span>{{ activatingSelf ? 'Ativando...' : 'Ativar minha cadeira' }}</span>
+      </button>
+    </div>
 
     <section class="panel-box">
       <div class="toolbar">
@@ -459,6 +525,22 @@ function waDirect(phone: string, text = ''): string {
                 <span>Fim almoço</span>
                 <input v-model="editForm.lunch_end" type="time" />
               </label>
+            </div>
+
+            <div class="field">
+              <span><CalendarOff :size="13" /> Datas específicas de folga / indisponíveis</span>
+              <div class="date-add-row">
+                <input v-model="newBlockedDate" type="date" />
+                <button type="button" class="act-btn gold" @click="addBlockedDate">
+                  <Plus :size="13" /> Bloquear data
+                </button>
+              </div>
+              <div v-if="editForm.blocked_dates.length > 0" class="blocked-chips">
+                <span v-for="dt in editForm.blocked_dates" :key="dt" class="blocked-chip">
+                  {{ formatBrDate(dt) }}
+                  <button type="button" aria-label="Remover data" @click="removeBlockedDate(dt)"><X :size="11" /></button>
+                </span>
+              </div>
             </div>
 
             <div class="row-actions">
@@ -1108,6 +1190,72 @@ function waDirect(phone: string, text = ''): string {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.75rem;
+}
+
+.owner-chair-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.95rem 1.1rem;
+  border-radius: 13px;
+  background: rgba(212, 173, 85, 0.08);
+  border: 1px solid rgba(212, 173, 85, 0.35);
+}
+
+.owner-chair-banner strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.86rem;
+  color: var(--gold-light);
+}
+
+.owner-chair-banner p {
+  margin: 0.2rem 0 0;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.date-add-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.date-add-row input {
+  flex: 1;
+}
+
+.blocked-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.blocked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.26rem 0.58rem;
+  border-radius: 999px;
+  background: rgba(243, 149, 149, 0.12);
+  border: 1px solid rgba(243, 149, 149, 0.38);
+  color: #f39595;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.blocked-chip button {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
 }
 
 .spin {

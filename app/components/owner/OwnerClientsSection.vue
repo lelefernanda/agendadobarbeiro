@@ -117,12 +117,14 @@ const filteredAppts = computed(() => {
   })
 })
 
+const pendingCount = computed(() => props.appointments.filter((a) => a.status === 'pending').length)
+
 function statusLabel(status: AppointmentRow['status']): string {
   if (status === 'completed') return 'Concluído'
   if (status === 'confirmed') return 'Confirmado'
-  if (status === 'pending') return 'Pendente'
+  if (status === 'pending') return 'Aguardando confirmação'
   if (status === 'no_show') return 'Faltou'
-  return 'Cancelado'
+  return 'Recusado / Cancelado'
 }
 
 async function handleCreateClient() {
@@ -204,8 +206,18 @@ async function handleCreateAppointment() {
 }
 
 async function updateApptStatus(appt: AppointmentRow, nextStatus: AppointmentRow['status'], alsoPostCash = false) {
+  let reason: string | null | undefined = undefined
+  if (nextStatus === 'cancelled' && appt.status === 'pending') {
+    const input = window.prompt('Motivo da recusa para o cliente (opcional, ex.: Horário indisponível):', '')
+    if (input === null) return
+    reason = input.trim() || null
+  }
+
+  const patch: Record<string, unknown> = { status: nextStatus }
+  if (reason !== undefined) patch.rejection_reason = reason
+
   const supabase = useSupabase()
-  const { error } = await supabase.from('appointments').update({ status: nextStatus }).eq('id', appt.id)
+  const { error } = await supabase.from('appointments').update(patch).eq('id', appt.id)
   if (error) return
 
   if (alsoPostCash && nextStatus === 'completed' && appt.price_cents > 0) {
@@ -225,7 +237,7 @@ async function updateApptStatus(appt: AppointmentRow, nextStatus: AppointmentRow
     return
   }
 
-  emit('changed', `Agendamento atualizado para ${statusLabel(nextStatus)}.`)
+  emit('changed', nextStatus === 'confirmed' ? 'Agendamento aceito e confirmado!' : `Agendamento atualizado para ${statusLabel(nextStatus)}.`)
 }
 </script>
 
@@ -245,6 +257,11 @@ async function updateApptStatus(appt: AppointmentRow, nextStatus: AppointmentRow
 
     <!-- SUB-ABA 1: AGENDAMENTOS -->
     <template v-if="subTab === 'appointments'">
+      <div v-if="pendingCount > 0" class="pending-alert">
+        <span><strong>{{ pendingCount }} agendamento(s)</strong> aguardando aceitação nesta unidade!</span>
+        <button type="button" class="act-btn gold" @click="apptStatusFilter = 'pending'">Ver pendentes</button>
+      </div>
+
       <div class="toolbar">
         <div class="toolbar-filters">
           <select v-model="apptStatusFilter" class="select-input">
@@ -343,7 +360,23 @@ async function updateApptStatus(appt: AppointmentRow, nextStatus: AppointmentRow
 
           <div class="row-actions">
             <button
-              v-if="appt.status !== 'completed'"
+              v-if="appt.status === 'pending'"
+              type="button"
+              class="act-btn ok"
+              @click="updateApptStatus(appt, 'confirmed')"
+            >
+              <CheckCircle2 :size="13" /> Aceitar Horário
+            </button>
+            <button
+              v-if="appt.status === 'pending'"
+              type="button"
+              class="act-btn danger"
+              @click="updateApptStatus(appt, 'cancelled')"
+            >
+              <XCircle :size="13" /> Recusar
+            </button>
+            <button
+              v-if="appt.status === 'confirmed'"
               type="button"
               class="act-btn ok"
               @click="updateApptStatus(appt, 'completed', true)"
@@ -351,7 +384,7 @@ async function updateApptStatus(appt: AppointmentRow, nextStatus: AppointmentRow
               <CheckCircle2 :size="13" /> Concluir + Lançar no Caixa
             </button>
             <button
-              v-if="appt.status !== 'cancelled' && appt.status !== 'completed'"
+              v-if="appt.status === 'confirmed'"
               type="button"
               class="act-btn danger"
               @click="updateApptStatus(appt, 'cancelled')"
@@ -609,6 +642,20 @@ async function updateApptStatus(appt: AppointmentRow, nextStatus: AppointmentRow
   margin: 0;
   font-size: 0.76rem;
   color: #f0c26b;
+}
+
+.pending-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.8rem 1rem;
+  border-radius: 11px;
+  background: rgba(240, 194, 107, 0.1);
+  border: 1px solid rgba(240, 194, 107, 0.42);
+  color: #f0c26b;
+  font-size: 0.84rem;
 }
 
 .cards-stack {

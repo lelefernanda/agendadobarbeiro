@@ -57,7 +57,7 @@ export default defineEventHandler(async (event) => {
       .order('name', { ascending: true }),
     client
       .from('barbershop_barbers')
-      .select('id, barber_id, display_name, avatar_url, specialty, work_days, work_start, work_end, lunch_start, lunch_end')
+      .select('id, barber_id, display_name, avatar_url, specialty, work_days, work_start, work_end, lunch_start, lunch_end, blocked_dates')
       .eq('barbershop_id', shop.id)
       .eq('access_status', 'active')
       .order('display_name', { ascending: true }),

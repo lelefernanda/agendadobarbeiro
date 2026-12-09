@@ -84,6 +84,7 @@ export type Database = {
           id: string
           notes: string | null
           price_cents: number
+          rejection_reason: string | null
           scheduled_at: string
           service_id: string
           status: Database["public"]["Enums"]["appointment_status"]
@@ -99,6 +100,7 @@ export type Database = {
           id?: string
           notes?: string | null
           price_cents?: number
+          rejection_reason?: string | null
           scheduled_at: string
           service_id: string
           status?: Database["public"]["Enums"]["appointment_status"]
@@ -113,6 +115,7 @@ export type Database = {
           id?: string
           notes?: string | null
           price_cents?: number
+          rejection_reason?: string | null
           scheduled_at?: string
           service_id?: string
           status?: Database["public"]["Enums"]["appointment_status"]
@@ -156,6 +159,7 @@ export type Database = {
           barber_id: string
           barbershop_id: string
           block_reason: string | null
+          blocked_dates: string[]
           created_at: string
           display_name: string
           id: string
@@ -174,6 +178,7 @@ export type Database = {
           barber_id: string
           barbershop_id: string
           block_reason?: string | null
+          blocked_dates?: string[]
           created_at?: string
           display_name: string
           id?: string
@@ -191,6 +196,7 @@ export type Database = {
           barber_id?: string
           barbershop_id?: string
           block_reason?: string | null
+          blocked_dates?: string[]
           created_at?: string
           display_name?: string
           id?: string
@@ -355,6 +361,7 @@ export type Database = {
       }
       clients: {
         Row: {
+          auth_user_id: string | null
           barbershop_id: string
           created_at: string
           email: string | null
@@ -365,6 +372,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          auth_user_id?: string | null
           barbershop_id: string
           created_at?: string
           email?: string | null
@@ -374,6 +382,7 @@ export type Database = {
           phone_whatsapp: string
         }
         Update: {
+          auth_user_id?: string | null
           barbershop_id?: string
           created_at?: string
           email?: string | null

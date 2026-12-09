@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CheckCircle2, Clock, Loader2, Save, Scissors } from 'lucide-vue-next'
+import { CalendarOff, CheckCircle2, Clock, Loader2, Plus, Save, Scissors, X } from 'lucide-vue-next'
 import { reactive, ref, watch } from 'vue'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
@@ -27,6 +27,7 @@ const dayOptions = [
 const saving = ref(false)
 const saveMsg = ref('')
 const saveErr = ref('')
+const newBlockedDate = ref('')
 
 const form = reactive({
   specialty: '',
@@ -35,6 +36,7 @@ const form = reactive({
   work_end: '19:00',
   lunch_start: '12:00',
   lunch_end: '13:00',
+  blocked_dates: [] as string[],
 })
 
 watch(
@@ -46,9 +48,27 @@ watch(
     form.work_end = l.work_end.slice(0, 5)
     form.lunch_start = (l.lunch_start || '12:00').slice(0, 5)
     form.lunch_end = (l.lunch_end || '13:00').slice(0, 5)
+    form.blocked_dates = [...(l.blocked_dates || [])].sort()
   },
   { immediate: true },
 )
+
+function addBlockedDate() {
+  if (!newBlockedDate.value) return
+  if (!form.blocked_dates.includes(newBlockedDate.value)) {
+    form.blocked_dates = [...form.blocked_dates, newBlockedDate.value].sort()
+  }
+  newBlockedDate.value = ''
+}
+
+function removeBlockedDate(dateStr: string) {
+  form.blocked_dates = form.blocked_dates.filter((d) => d !== dateStr)
+}
+
+function formatBrDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-')
+  return d && m && y ? `${d}/${m}/${y}` : isoDate
+}
 
 function toggleDay(dayNum: number) {
   if (form.work_days.includes(dayNum)) {
@@ -75,6 +95,7 @@ async function handleSave() {
         work_end: form.work_end,
         lunch_start: form.lunch_start || null,
         lunch_end: form.lunch_end || null,
+        blocked_dates: form.blocked_dates,
       })
       .eq('id', props.link.id)
       .select('*')
@@ -140,6 +161,22 @@ async function handleSave() {
           <span>Fim do intervalo / almoço</span>
           <input v-model="form.lunch_end" type="time" />
         </label>
+      </div>
+
+      <div class="field">
+        <span><CalendarOff :size="13" /> Datas específicas de folga / indisponíveis (feriados, folga extra, viagem)</span>
+        <div class="date-add-row">
+          <input v-model="newBlockedDate" type="date" />
+          <button type="button" class="add-date-btn" @click="addBlockedDate">
+            <Plus :size="14" /> Bloquear data
+          </button>
+        </div>
+        <div v-if="form.blocked_dates.length > 0" class="blocked-chips">
+          <span v-for="dt in form.blocked_dates" :key="dt" class="blocked-chip">
+            {{ formatBrDate(dt) }}
+            <button type="button" aria-label="Desbloquear data" @click="removeBlockedDate(dt)"><X :size="12" /></button>
+          </span>
+        </div>
       </div>
 
       <p v-if="saveErr" class="msg-err">{{ saveErr }}</p>
@@ -258,6 +295,63 @@ async function handleSave() {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.85rem;
+}
+
+.date-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.date-add-row input {
+  flex: 1;
+  min-width: 170px;
+}
+
+.add-date-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.72rem 1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(212, 173, 85, 0.48);
+  background: rgba(212, 173, 85, 0.14);
+  color: var(--gold-light);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.blocked-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+
+.blocked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  background: rgba(243, 149, 149, 0.12);
+  border: 1px solid rgba(243, 149, 149, 0.38);
+  color: #f39595;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.blocked-chip button {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
 }
 
 .pill-primary.sm {
