@@ -1112,11 +1112,6 @@ const currentSectionTitle = computed(() => {
         </div>
       </div>
 
-      <div class="sb-live">
-        <span class="live-dot" />
-        <span>Sincronizado ao vivo</span>
-      </div>
-
       <nav class="sb-nav" role="tablist">
         <button type="button" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
           <LayoutDashboard :size="16" />
@@ -1174,7 +1169,7 @@ const currentSectionTitle = computed(() => {
             <img src="/imagens/logo-agenda.png" alt="Logo" class="brand-logo" />
             <div>
               <strong>Central Master</strong>
-              <small class="mobile-live"><span class="live-dot" /> Ao vivo</small>
+              <small>{{ profile?.identification_code }}</small>
             </div>
           </div>
           <button type="button" class="signout-mini" @click="signOut">

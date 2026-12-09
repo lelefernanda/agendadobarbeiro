@@ -229,11 +229,6 @@ const sectionHeading = computed(() => {
         </div>
       </button>
 
-      <div class="sb-live">
-        <span class="live-dot" />
-        <span>Sincronizado ao vivo</span>
-      </div>
-
       <nav class="sb-nav" role="tablist">
         <button type="button" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
           <LayoutDashboard :size="16" />

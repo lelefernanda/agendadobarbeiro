@@ -178,7 +178,6 @@ const sectionHeading = computed(() => {
 
       <div class="sb-badges">
         <span class="private-pill"><Lock :size="11" /> Área Individual</span>
-        <span class="live-pill"><span class="live-dot" /> Ao vivo</span>
       </div>
 
       <nav class="sb-nav" role="tablist">
