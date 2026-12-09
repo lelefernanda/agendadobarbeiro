@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
   ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
   Calendar,
   CalendarPlus,
   Check,
@@ -13,17 +15,21 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
+  Navigation,
   Scissors,
   Search,
+  ShieldCheck,
   Sparkles,
   Store,
   User,
+  Users,
   Wallet,
   X,
   XCircle,
 } from 'lucide-vue-next'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import ClientAuthModal from '~/components/client/ClientAuthModal.vue'
+import GoldSparklesBackground from '~/components/landing/GoldSparklesBackground.vue'
 import { useSupabase } from '~/composables/useSupabase'
 
 interface PublicShop {
@@ -149,12 +155,13 @@ const clientAccount = ref<ClientMeResponse | null>(null)
 const loadingAccount = ref(false)
 const cancellingId = ref<string | null>(null)
 
-// Estado do fluxo em 4 passos
+// Estado do fluxo de agendamento
 const step = ref<1 | 2 | 3 | 4>(1)
 const selectedServiceId = ref('')
 const selectedBarberId = ref('')
-const selectedDateKey = ref('') // YYYY-MM-DD
+const selectedDateKey = ref('')
 const selectedSlotIso = ref('')
+const serviceSearch = ref('')
 const barberSearch = ref('')
 const lightboxUrl = ref<string | null>(null)
 
@@ -171,6 +178,16 @@ const confirmedBooking = ref<ConfirmedBooking | null>(null)
 const isClientLoggedIn = computed(() => !!clientSessionToken.value)
 const selectedService = computed(() => services.value.find((s) => s.id === selectedServiceId.value) ?? null)
 const selectedBarber = computed(() => barbers.value.find((b) => b.barber_id === selectedBarberId.value) ?? null)
+
+const filteredServices = computed(() => {
+  const q = serviceSearch.value.trim().toLowerCase()
+  if (!q) return services.value
+  return services.value.filter(
+    (s) =>
+      s.name.toLowerCase().includes(q) ||
+      (s.description?.toLowerCase().includes(q) ?? false),
+  )
+})
 
 const filteredBarbers = computed(() => {
   const q = barberSearch.value.trim().toLowerCase()
@@ -194,11 +211,32 @@ const dayLabelByNum: Record<number, string> = {
 const dayOrderMonSun = [1, 2, 3, 4, 5, 6, 0]
 
 function formatWorkDays(days: number[]): string {
-  if (!days || days.length === 0) return 'Consulte disponibilidade'
+  if (!days || days.length === 0) return 'Consulte horários'
   return dayOrderMonSun
     .filter((d) => days.includes(d))
     .map((d) => dayLabelByNum[d])
     .join(', ')
+}
+
+function formatWorkRange(days: number[]): string {
+  if (!days || days.length === 0) return 'Horário flexível'
+  const ordered = dayOrderMonSun.filter((d) => days.includes(d))
+  if (ordered.length === 7) return 'Todos os dias'
+  if (ordered.length >= 3) {
+    const first = ordered[0]!
+    const last = ordered[ordered.length - 1]!
+    const firstIdx = dayOrderMonSun.indexOf(first)
+    const lastIdx = dayOrderMonSun.indexOf(last)
+    if (lastIdx - firstIdx + 1 === ordered.length) {
+      return `${dayLabelByNum[first]} a ${dayLabelByNum[last]}`
+    }
+  }
+  return ordered.map((d) => dayLabelByNum[d]).join(', ')
+}
+
+function trimSeconds(hhmm: string | null | undefined): string {
+  if (!hhmm) return '09:00'
+  return hhmm.slice(0, 5)
 }
 
 function formatMoney(cents: number): string {
@@ -208,6 +246,10 @@ function formatMoney(cents: number): string {
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/)
   return ((parts[0]?.[0] || '') + (parts[1]?.[0] || parts[0]?.[1] || '')).toUpperCase() || 'C'
+}
+
+function firstNameOf(name: string): string {
+  return name.trim().split(/\s+/)[0] || name
 }
 
 function toDateKey(d: Date): string {
@@ -228,6 +270,102 @@ function waUrl(phone: string, text = ''): string {
   const digits = phone.replace(/\D/g, '')
   const withCountry = digits.startsWith('55') ? digits : `55${digits}`
   return text ? `https://wa.me/${withCountry}?text=${encodeURIComponent(text)}` : `https://wa.me/${withCountry}`
+}
+
+const mapsUrl = computed(() => {
+  if (!shop.value) return '#'
+  const q = [shop.value.name, shop.value.address, shop.value.city].filter(Boolean).join(', ')
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`
+})
+
+// Informações agregadas da barbearia para chamar a atenção do cliente
+const lowestPriceCents = computed(() => {
+  if (services.value.length === 0) return null
+  return Math.min(...services.value.map((s) => s.price_cents))
+})
+
+const shopHoursInfo = computed(() => {
+  if (barbers.value.length === 0) {
+    return {
+      daysLabel: 'Agendamento Online',
+      hoursLabel: '24 horas pelo site',
+      isOpenNow: false,
+      closingAt: '',
+    }
+  }
+
+  const allDaysSet = new Set<number>()
+  let earliestStart = 24 * 60
+  let latestEnd = 0
+
+  for (const b of barbers.value) {
+    for (const d of b.work_days ?? []) allDaysSet.add(d)
+    const s = parseMinutes(b.work_start)
+    const e = parseMinutes(b.work_end)
+    if (s !== null && s < earliestStart) earliestStart = s
+    if (e !== null && e > latestEnd) latestEnd = e
+  }
+
+  if (earliestStart === 24 * 60) earliestStart = 9 * 60
+  if (latestEnd === 0) latestEnd = 19 * 60
+
+  const toHHMM = (min: number) =>
+    `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
+
+  const now = new Date()
+  const todayWeekday = now.getDay()
+  const todayKey = toDateKey(now)
+  const nowMin = now.getHours() * 60 + now.getMinutes()
+
+  const activeToday = barbers.value.filter(
+    (b) => (b.work_days ?? []).includes(todayWeekday) && !(b.blocked_dates ?? []).includes(todayKey),
+  )
+
+  const openBarbersNow = activeToday.filter((b) => {
+    const s = parseMinutes(b.work_start) ?? 9 * 60
+    const e = parseMinutes(b.work_end) ?? 19 * 60
+    return nowMin >= s && nowMin < e
+  })
+
+  const closingMin = openBarbersNow.reduce((max, b) => Math.max(max, parseMinutes(b.work_end) ?? 19 * 60), 0)
+
+  return {
+    daysLabel: formatWorkRange(Array.from(allDaysSet)),
+    hoursLabel: `${toHHMM(earliestStart)} às ${toHHMM(latestEnd)}`,
+    isOpenNow: openBarbersNow.length > 0,
+    closingAt: closingMin > 0 ? toHHMM(closingMin) : '',
+  }
+})
+
+// Verifica próximo dia disponível de um barbeiro (para mostrar badge nos cards da equipe)
+function nextAvailabilityLabel(barber: PublicBarber): { text: string; tone: 'now' | 'soon' | 'off' } {
+  const days = barber.work_days ?? []
+  const blocked = new Set(barber.blocked_dates ?? [])
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const sampleSrv: PublicService = selectedService.value ??
+    services.value[0] ?? {
+      id: 'default',
+      name: 'Corte',
+      description: null,
+      duration_minutes: 30,
+      price_cents: 0,
+      image_url: null,
+    }
+
+  for (let i = 0; i < 10; i++) {
+    const d = new Date(today)
+    d.setDate(today.getDate() + i)
+    const key = toDateKey(d)
+    if (!days.includes(d.getDay()) || blocked.has(key)) continue
+    const free = computeSlotsForDay(barber, sampleSrv, key).some((s) => !s.busy)
+    if (free) {
+      if (i === 0) return { text: 'Disponível hoje', tone: 'now' }
+      if (i === 1) return { text: 'Próximo: Amanhã', tone: 'soon' }
+      return { text: `Próximo: ${dayLabelByNum[d.getDay()]} ${String(d.getDate()).padStart(2, '0')}`, tone: 'soon' }
+    }
+  }
+  return { text: 'Agenda cheia', tone: 'off' }
 }
 
 async function loadClientSession() {
@@ -287,7 +425,6 @@ onMounted(async () => {
   await loadClientSession()
 })
 
-// Calcula slots de uma data específica para um barbeiro
 function computeSlotsForDay(barber: PublicBarber, srv: PublicService, dateKey: string) {
   const startMin = parseMinutes(barber.work_start) ?? 9 * 60
   const endMin = parseMinutes(barber.work_end) ?? 19 * 60
@@ -305,7 +442,7 @@ function computeSlotsForDay(barber: PublicBarber, srv: PublicService, dateKey: s
       return { start: s, end: s + (slot.duration_minutes || 30) * 60 * 1000 }
     })
 
-  const slots: Array<{ label: string; iso: string; busy: boolean }> = []
+  const slots: Array<{ label: string; iso: string; busy: boolean; hour: number }> = []
   for (let min = startMin; min + dur <= endMin; min += 30) {
     if (lunchStart !== null && lunchEnd !== null && min < lunchEnd && min + dur > lunchStart) continue
     const slotDate = new Date(y!, m! - 1, day!, Math.floor(min / 60), min % 60, 0, 0)
@@ -314,14 +451,14 @@ function computeSlotsForDay(barber: PublicBarber, srv: PublicService, dateKey: s
     if (slotStartMs < nowMs) continue
 
     const isBusy = barberBusy.some((b) => slotStartMs < b.end && slotEndMs > b.start)
-    const hh = String(Math.floor(min / 60)).padStart(2, '0')
+    const hour = Math.floor(min / 60)
+    const hh = String(hour).padStart(2, '0')
     const mm = String(min % 60).padStart(2, '0')
-    slots.push({ label: `${hh}:${mm}`, iso: slotDate.toISOString(), busy: isBusy })
+    slots.push({ label: `${hh}:${mm}`, iso: slotDate.toISOString(), busy: isBusy, hour })
   }
   return slots
 }
 
-// Próximos 14 dias considerando dias da semana, datas bloqueadas e se está lotado
 const next14Days = computed(() => {
   const barber = selectedBarber.value
   const srv = selectedService.value
@@ -382,16 +519,41 @@ const availableSlots = computed(() => {
   return computeSlotsForDay(barber, srv, selectedDateKey.value)
 })
 
+const groupedSlots = computed(() => {
+  const groups = [
+    { key: 'morning', label: 'Manhã', items: availableSlots.value.filter((s) => s.hour < 12) },
+    { key: 'afternoon', label: 'Tarde', items: availableSlots.value.filter((s) => s.hour >= 12 && s.hour < 18) },
+    { key: 'evening', label: 'Noite', items: availableSlots.value.filter((s) => s.hour >= 18) },
+  ]
+  return groups.filter((g) => g.items.length > 0)
+})
+
+function scrollToSection(id: string) {
+  activeView.value = 'book'
+  if (import.meta.client) {
+    requestAnimationFrame(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
+}
+
 function chooseService(id: string) {
   selectedServiceId.value = id
   selectedSlotIso.value = ''
-  step.value = 2
+  step.value = selectedBarberId.value ? 3 : 2
 }
 
 function chooseBarber(barberId: string) {
   selectedBarberId.value = barberId
   selectedSlotIso.value = ''
   step.value = 3
+}
+
+function startBookingWithBarber(barberId: string) {
+  selectedBarberId.value = barberId
+  selectedSlotIso.value = ''
+  step.value = selectedServiceId.value ? 3 : 1
+  scrollToSection('agendar')
 }
 
 function chooseSlot(iso: string) {
@@ -450,6 +612,7 @@ async function handleConfirmBooking() {
 
     confirmedBooking.value = res.booking
     await Promise.all([refresh(), loadClientSession()])
+    scrollToSection('topo')
   } catch (err: unknown) {
     bookingErr.value =
       (err as { data?: { statusMessage?: string }; statusMessage?: string })?.data?.statusMessage ||
@@ -483,21 +646,25 @@ function resetForNewBooking() {
   bookingErr.value = ''
   step.value = 1
   activeView.value = 'book'
+  scrollToSection('agendar')
 }
 </script>
 
 <template>
-  <div class="storefront-root" :style="{ '--brand': shop?.accent_color || '#D4AD55' }">
+  <div id="topo" class="storefront-root" :style="{ '--brand': shop?.accent_color || '#D4AD55' }">
+    <!-- Animação de brilhos dourados flutuantes no fundo -->
+    <GoldSparklesBackground />
+
     <!-- Carregando -->
     <div v-if="pending" class="state-screen">
-      <Loader2 :size="26" class="spin brand-txt" />
+      <Loader2 :size="28" class="spin brand-txt" />
       <p>Carregando barbearia...</p>
     </div>
 
     <!-- Barbearia não encontrada -->
     <div v-else-if="!pageData || pageData.status === 'not_found'" class="state-screen">
       <div class="state-card">
-        <Store :size="28" class="brand-txt" />
+        <Store :size="30" class="brand-txt" />
         <h1>Barbearia não encontrada</h1>
         <p>Verifique se o link foi copiado corretamente ou peça o link atualizado diretamente para a sua barbearia.</p>
       </div>
@@ -506,7 +673,7 @@ function resetForNewBooking() {
     <!-- Barbearia pausada / bloqueada -->
     <div v-else-if="pageData.status === 'unavailable'" class="state-screen">
       <div class="state-card">
-        <Store :size="28" class="brand-txt" />
+        <Store :size="30" class="brand-txt" />
         <h1>{{ pageData.shopName || 'Agendamento indisponível' }}</h1>
         <p>O agendamento online desta barbearia está temporariamente pausado. Entre em contato diretamente com a unidade.</p>
       </div>
@@ -514,119 +681,126 @@ function resetForNewBooking() {
 
     <!-- PÁGINA EXCLUSIVA DA BARBEARIA -->
     <template v-else-if="shop">
-      <!-- Barra superior discreta da Conta do Cliente -->
-      <div class="client-topbar">
-        <div class="sf-container topbar-row">
-          <div class="topbar-nav">
-            <button type="button" :class="{ active: activeView === 'book' }" @click="activeView = 'book'">
-              <CalendarPlus :size="14" /> Agendar
+      <!-- NAVBAR GLASS MINIMALISTA FIXA -->
+      <header class="sf-navbar">
+        <div class="sf-container nav-row">
+          <button type="button" class="nav-brand" @click="scrollToSection('topo')">
+            <span class="nav-logo">
+              <img v-if="shop.logo_url" :src="shop.logo_url" :alt="shop.name" />
+              <template v-else>{{ shop.name.slice(0, 2).toUpperCase() }}</template>
+            </span>
+            <span class="nav-brand-txt">
+              <strong>{{ shop.name }}</strong>
+              <small>{{ shop.city }}</small>
+            </span>
+          </button>
+
+          <nav class="nav-links" aria-label="Navegação da barbearia">
+            <button
+              type="button"
+              :class="{ active: activeView === 'book' }"
+              @click="scrollToSection('agendar')"
+            >
+              Agendar
+            </button>
+            <button
+              v-if="barbers.length > 0 && activeView === 'book'"
+              type="button"
+              class="hide-sm"
+              @click="scrollToSection('equipe')"
+            >
+              Equipe
+            </button>
+            <button
+              v-if="shop.gallery_urls.length > 0 && activeView === 'book'"
+              type="button"
+              class="hide-sm"
+              @click="scrollToSection('espaco')"
+            >
+              Espaço
             </button>
             <button
               type="button"
               :class="{ active: activeView === 'account' }"
               @click="isClientLoggedIn ? (activeView = 'account') : (authModalOpen = true)"
             >
-              <History :size="14" />
-              <span>Meus Agendamentos{{ clientAccount?.stats.totalCount ? ` (${clientAccount.stats.totalCount})` : '' }}</span>
+              <History :size="13" />
+              <span>Meus Horários{{ clientAccount?.stats.totalCount ? ` (${clientAccount.stats.totalCount})` : '' }}</span>
             </button>
-          </div>
+          </nav>
 
-          <div class="topbar-auth">
+          <div class="nav-auth">
             <button v-if="!isClientLoggedIn" type="button" class="auth-pill" @click="authModalOpen = true">
-              <LogIn :size="13" /> Entrar / Criar Conta
+              <LogIn :size="13" />
+              <span>Entrar</span>
             </button>
             <div v-else class="logged-pill">
-              <span class="mini-av">
-                <img v-if="clientAccount?.client.avatar_url" :src="clientAccount.client.avatar_url" alt="" />
-                <template v-else>{{ initialsOf(clientAccount?.client.full_name || 'C') }}</template>
-              </span>
-              <span class="logged-name">{{ clientAccount?.client.full_name || 'Minha Conta' }}</span>
+              <button type="button" class="logged-profile-btn" @click="activeView = 'account'">
+                <span class="mini-av">
+                  <img v-if="clientAccount?.client.avatar_url" :src="clientAccount.client.avatar_url" alt="" />
+                  <template v-else>{{ initialsOf(clientAccount?.client.full_name || 'C') }}</template>
+                </span>
+                <span class="logged-name">{{ firstNameOf(clientAccount?.client.full_name || 'Conta') }}</span>
+              </button>
               <button type="button" class="out-ico" title="Sair da conta" @click="handleClientSignOut">
                 <LogOut :size="13" />
               </button>
             </div>
           </div>
         </div>
-      </div>
-
-      <!-- HERO / CAPA COM IDENTIDADE DA MARCA -->
-      <header class="shop-hero">
-        <img v-if="shop.cover_url" :src="shop.cover_url" :alt="shop.name" class="hero-cover" />
-        <div v-else class="hero-fallback" />
-        <div class="hero-scrim" />
-
-        <div class="sf-container hero-inner">
-          <div class="hero-brand-row">
-            <div class="shop-logo">
-              <img v-if="shop.logo_url" :src="shop.logo_url" :alt="shop.name" />
-              <span v-else>{{ shop.name.slice(0, 2).toUpperCase() }}</span>
-            </div>
-
-            <div class="hero-titles">
-              <span class="open-badge"><Sparkles :size="11" /> Agendamento Online</span>
-              <h1>{{ shop.name }}</h1>
-              <p v-if="shop.tagline" class="hero-tagline">{{ shop.tagline }}</p>
-              <p class="hero-address">
-                <MapPin :size="13" />
-                <span>{{ shop.address }} · {{ shop.city }}</span>
-              </p>
-            </div>
-          </div>
-
-          <a
-            :href="waUrl(shop.phone_whatsapp, `Olá ${shop.name}, vim pelo link de agendamento!`)"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="hero-wa-btn"
-          >
-            <MessageCircle :size="15" />
-            <span>Falar no WhatsApp</span>
-          </a>
-        </div>
       </header>
 
-      <main class="sf-container sf-main">
-        <!-- VISÃO 1: CONTA E HISTÓRICO DO CLIENTE -->
-        <section v-if="activeView === 'account'" class="account-shell">
-          <div class="acc-head">
+      <main class="sf-main">
+        <!-- ======================================================= -->
+        <!-- VISÃO 1: CONTA & HISTÓRICO DO CLIENTE                   -->
+        <!-- ======================================================= -->
+        <section v-if="activeView === 'account'" class="sf-container section-block account-view">
+          <div class="acc-header">
             <div>
-              <h2><History :size="17" class="brand-txt" /> Meus Agendamentos &amp; Histórico</h2>
-              <p>{{ clientAccount?.client.full_name }} · {{ clientAccount?.client.email }}</p>
+              <span class="kicker-pill"><History :size="12" /> Minha Conta</span>
+              <h1>Meus Agendamentos</h1>
+              <p class="muted-lead">
+                {{ clientAccount?.client.full_name }} · {{ clientAccount?.client.email }}
+              </p>
             </div>
-            <button type="button" class="brand-btn sm" @click="resetForNewBooking">
-              <CalendarPlus :size="14" /> Novo Agendamento
+            <button type="button" class="cta-gold" @click="resetForNewBooking">
+              <CalendarPlus :size="15" />
+              <span>Novo Agendamento</span>
             </button>
           </div>
 
-          <div v-if="loadingAccount" class="empty-box">
-            <Loader2 :size="18" class="spin brand-txt" />
+          <div v-if="loadingAccount" class="glass-card empty-box">
+            <Loader2 :size="20" class="spin brand-txt" />
           </div>
 
           <template v-else-if="clientAccount">
             <div class="acc-kpis">
-              <div class="acc-kpi">
-                <span>Total de agendamentos</span>
+              <article class="glass-card acc-kpi">
+                <span>Agendamentos feitos</span>
                 <strong>{{ clientAccount.stats.totalCount }}</strong>
-              </div>
-              <div class="acc-kpi">
+              </article>
+              <article class="glass-card acc-kpi">
                 <span>Cortes concluídos</span>
                 <strong class="ok-txt">{{ clientAccount.stats.completedCount }}</strong>
-              </div>
-              <div class="acc-kpi highlight">
-                <span><Wallet :size="13" class="brand-txt" /> Total pago nesta barbearia</span>
+              </article>
+              <article class="glass-card acc-kpi gold-accent">
+                <span><Wallet :size="13" class="brand-txt" /> Total investido aqui</span>
                 <strong class="brand-txt">{{ formatMoney(clientAccount.stats.totalSpentCents) }}</strong>
-              </div>
+              </article>
             </div>
 
-            <div v-if="clientAccount.appointments.length === 0" class="empty-box">
-              Você ainda não fez nenhum agendamento na {{ shop.name }}. Clique em "Novo Agendamento" para escolher seu horário!
+            <div v-if="clientAccount.appointments.length === 0" class="glass-card empty-box">
+              Você ainda não tem agendamentos na {{ shop.name }}. Clique em <strong>Novo Agendamento</strong> para reservar seu primeiro horário!
             </div>
 
             <div v-else class="hist-list">
-              <article v-for="a in clientAccount.appointments" :key="a.id" class="hist-card">
+              <article v-for="a in clientAccount.appointments" :key="a.id" class="glass-card hist-card">
                 <div class="hist-main">
                   <div v-if="a.service_image" class="hist-thumb">
                     <img :src="a.service_image" :alt="a.service_name" />
+                  </div>
+                  <div v-else class="hist-thumb placeholder">
+                    <Scissors :size="18" class="brand-txt" />
                   </div>
                   <div class="hist-info">
                     <div class="hist-top">
@@ -635,10 +809,10 @@ function resetForNewBooking() {
                     </div>
                     <h3>{{ a.service_name }}</h3>
                     <p class="hist-sub">
-                      Profissional: <strong>{{ a.barber_name }}</strong> · {{ a.duration_minutes }} min ·
+                      Com <strong>{{ a.barber_name }}</strong> · {{ a.duration_minutes }} min ·
                       <strong class="brand-txt">{{ formatMoney(a.price_cents) }}</strong>
                     </p>
-                    <p v-if="a.rejection_reason" class="reject-note">Motivo: {{ a.rejection_reason }}</p>
+                    <p v-if="a.rejection_reason" class="reject-note">Motivo informado: {{ a.rejection_reason }}</p>
                   </div>
                 </div>
 
@@ -646,26 +820,28 @@ function resetForNewBooking() {
                   <button
                     v-if="a.status === 'pending' || a.status === 'confirmed'"
                     type="button"
-                    class="cancel-appt-btn"
+                    class="btn-danger-ghost"
                     :disabled="cancellingId === a.id"
                     @click="handleCancelOwnAppointment(a.id)"
                   >
                     <XCircle :size="13" />
-                    <span>{{ cancellingId === a.id ? 'Cancelando...' : 'Cancelar horário' }}</span>
+                    <span>{{ cancellingId === a.id ? 'Cancelando...' : 'Cancelar' }}</span>
                   </button>
                   <button
                     type="button"
-                    class="rebook-btn"
+                    class="btn-glass sm"
                     @click="
                       () => {
                         selectedServiceId = a.service_id
                         selectedBarberId = a.barber_id
                         step = 3
                         activeView = 'book'
+                        scrollToSection('agendar')
                       }
                     "
                   >
-                    <CalendarPlus :size="13" /> Agendar novamente
+                    <CalendarPlus :size="13" />
+                    <span>Repetir</span>
                   </button>
                 </div>
               </article>
@@ -673,20 +849,561 @@ function resetForNewBooking() {
           </template>
         </section>
 
-        <!-- VISÃO 2: VITRINE & AGENDAMENTO -->
+        <!-- ======================================================= -->
+        <!-- VISÃO 2: VITRINE EDITORIAL + ESTÚDIO DE AGENDAMENTO     -->
+        <!-- ======================================================= -->
         <template v-else>
-          <!-- GALERIA DO ESPAÇO -->
-          <section v-if="shop.gallery_urls.length > 0 && !confirmedBooking" class="gallery-section">
-            <div class="sec-mini-head">
-              <ImageIcon :size="14" class="brand-txt" />
-              <span>Nosso Espaço &amp; Trabalhos</span>
+          <!-- HERO EDITORIAL CINEMATOGRÁFICO -->
+          <section class="sf-container hero-wrap">
+            <div class="hero-card">
+              <img v-if="shop.cover_url" :src="shop.cover_url" :alt="shop.name" class="hero-cover-img" />
+              <div v-else class="hero-ambient-fallback" />
+              <div class="hero-vignette" />
+
+              <div class="hero-top-pills">
+                <span class="live-status-pill" :class="{ open: shopHoursInfo.isOpenNow }">
+                  <span class="status-dot" />
+                  <template v-if="shopHoursInfo.isOpenNow">
+                    Aberto agora · até {{ shopHoursInfo.closingAt }}
+                  </template>
+                  <template v-else>
+                    Agendamento Online 24h
+                  </template>
+                </span>
+                <span class="city-pill">
+                  <MapPin :size="12" />
+                  <span>{{ shop.city }}</span>
+                </span>
+              </div>
+
+              <div class="hero-body">
+                <div class="hero-identity">
+                  <div class="hero-emblem">
+                    <img v-if="shop.logo_url" :src="shop.logo_url" :alt="shop.name" />
+                    <span v-else>{{ shop.name.slice(0, 2).toUpperCase() }}</span>
+                  </div>
+
+                  <div class="hero-copy">
+                    <h1>{{ shop.name }}</h1>
+                    <p class="hero-tagline">
+                      {{
+                        shop.tagline ||
+                        'Corte preciso, barba impecável e atendimento com hora marcada sem fila.'
+                      }}
+                    </p>
+                    <p class="hero-addr-line">
+                      <MapPin :size="14" class="brand-txt" />
+                      <span>{{ shop.address }} · {{ shop.city }}</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div class="hero-actions">
+                  <button type="button" class="cta-gold lg" @click="scrollToSection('agendar')">
+                    <span>Agendar meu horário</span>
+                    <ArrowRight :size="16" />
+                  </button>
+                  <div class="hero-secondary-row">
+                    <a
+                      :href="waUrl(shop.phone_whatsapp, `Olá ${shop.name}, vim pela página de agendamento!`)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="btn-glass"
+                    >
+                      <MessageCircle :size="15" />
+                      <span>WhatsApp</span>
+                    </a>
+                    <a :href="mapsUrl" target="_blank" rel="noopener noreferrer" class="btn-glass">
+                      <Navigation :size="14" />
+                      <span>Como chegar</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div class="gallery-strip">
+
+            <!-- FAIXA BENTO DE INFORMAÇÕES ESSENCIAIS -->
+            <div class="info-bento">
+              <article class="glass-card bento-item">
+                <span class="bento-ico"><Clock :size="16" /></span>
+                <div class="bento-txt">
+                  <small>FUNCIONAMENTO</small>
+                  <strong>{{ shopHoursInfo.daysLabel }}</strong>
+                  <span>{{ shopHoursInfo.hoursLabel }}</span>
+                </div>
+              </article>
+
+              <article class="glass-card bento-item">
+                <span class="bento-ico"><Scissors :size="16" /></span>
+                <div class="bento-txt">
+                  <small>CATÁLOGO DE CORTES</small>
+                  <strong>{{ services.length }} {{ services.length === 1 ? 'serviço' : 'serviços' }}</strong>
+                  <span v-if="lowestPriceCents !== null">A partir de {{ formatMoney(lowestPriceCents) }}</span>
+                  <span v-else>Consulte pelo WhatsApp</span>
+                </div>
+              </article>
+
+              <button type="button" class="glass-card bento-item interactive" @click="scrollToSection('equipe')">
+                <span class="bento-ico"><Users :size="16" /></span>
+                <div class="bento-txt">
+                  <small>NOSSA EQUIPE</small>
+                  <strong>{{ barbers.length }} {{ barbers.length === 1 ? 'profissional' : 'profissionais' }}</strong>
+                  <div v-if="barbers.length > 0" class="avatar-stack">
+                    <span v-for="b in barbers.slice(0, 4)" :key="b.id" class="stack-av">
+                      <img v-if="b.avatar_url" :src="b.avatar_url" :alt="b.display_name" />
+                      <template v-else>{{ initialsOf(b.display_name) }}</template>
+                    </span>
+                    <span v-if="barbers.length > 4" class="stack-more">+{{ barbers.length - 4 }}</span>
+                  </div>
+                  <span v-else>Em atualização</span>
+                </div>
+              </button>
+
+              <a :href="mapsUrl" target="_blank" rel="noopener noreferrer" class="glass-card bento-item interactive">
+                <span class="bento-ico"><MapPin :size="16" /></span>
+                <div class="bento-txt">
+                  <small>LOCALIZAÇÃO</small>
+                  <strong class="truncate">{{ shop.city }}</strong>
+                  <span class="map-cta">Abrir rota no mapa <ArrowUpRight :size="12" /></span>
+                </div>
+              </a>
+            </div>
+          </section>
+
+          <!-- COMPROVANTE DE SOLICITAÇÃO ENVIADA -->
+          <section v-if="confirmedBooking" class="sf-container section-block">
+            <div class="glass-card receipt-card">
+              <div class="receipt-ico"><Clock :size="34" /></div>
+              <span class="kicker-pill"><Sparkles :size="12" /> Solicitação Enviada</span>
+              <h2>Aguardando confirmação!</h2>
+              <p class="receipt-sub">
+                Seu pedido chegou para <strong>{{ confirmedBooking.barber_name }}</strong> e para a barbearia aceitarem.
+                Acompanhe o status ao vivo na aba <strong>Meus Horários</strong>.
+              </p>
+
+              <dl class="receipt-details">
+                <div>
+                  <dt>Status atual</dt>
+                  <dd class="brand-txt">Aguardando confirmação</dd>
+                </div>
+                <div>
+                  <dt>Barbearia</dt>
+                  <dd>{{ confirmedBooking.shop_name }}</dd>
+                </div>
+                <div>
+                  <dt>Endereço</dt>
+                  <dd>{{ confirmedBooking.shop_address }} · {{ confirmedBooking.shop_city }}</dd>
+                </div>
+                <div>
+                  <dt>Serviço</dt>
+                  <dd>{{ confirmedBooking.service_name }} ({{ confirmedBooking.duration_minutes }} min)</dd>
+                </div>
+                <div>
+                  <dt>Profissional</dt>
+                  <dd>{{ confirmedBooking.barber_name }}</dd>
+                </div>
+                <div>
+                  <dt>Data e horário</dt>
+                  <dd class="brand-txt">{{ formatFullDateTime(confirmedBooking.scheduled_at) }}</dd>
+                </div>
+                <div>
+                  <dt>Valor previsto</dt>
+                  <dd class="ok-txt">{{ formatMoney(confirmedBooking.price_cents) }}</dd>
+                </div>
+              </dl>
+
+              <div class="receipt-actions">
+                <a :href="confirmWhatsappUrl" target="_blank" rel="noopener noreferrer" class="cta-gold">
+                  <MessageCircle :size="15" />
+                  <span>Avisar no WhatsApp da Barbearia</span>
+                </a>
+                <button type="button" class="btn-glass" @click="activeView = 'account'">Ver Meus Horários</button>
+                <button type="button" class="btn-glass" @click="resetForNewBooking">Fazer outro agendamento</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ESTÚDIO DE AGENDAMENTO (2 COLUNAS NO DESKTOP) -->
+          <section v-else id="agendar" class="sf-container section-block">
+            <div class="section-heading">
+              <span class="kicker-pill"><Sparkles :size="12" /> Reserve Online</span>
+              <h2>Escolha seu serviço e garanta seu horário</h2>
+              <p>Selecione o corte, o barbeiro de sua preferência e o melhor horário disponível na agenda.</p>
+            </div>
+
+            <div class="booking-layout">
+              <!-- COLUNA PRINCIPAL: PASSOS INTERATIVOS -->
+              <div class="glass-card booking-stage">
+                <nav class="steps-bar" aria-label="Etapas do agendamento">
+                  <button type="button" :class="{ active: step === 1, done: step > 1 }" @click="step = 1">
+                    <span class="step-badge"><Check v-if="step > 1" :size="12" /><template v-else>01</template></span>
+                    <span>Serviço</span>
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: step === 2, done: step > 2 }"
+                    :disabled="!selectedService"
+                    @click="selectedService && (step = 2)"
+                  >
+                    <span class="step-badge"><Check v-if="step > 2" :size="12" /><template v-else>02</template></span>
+                    <span>Barbeiro</span>
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: step === 3, done: step > 3 }"
+                    :disabled="!selectedBarber"
+                    @click="selectedBarber && (step = 3)"
+                  >
+                    <span class="step-badge"><Check v-if="step > 3" :size="12" /><template v-else>03</template></span>
+                    <span>Horário</span>
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ active: step === 4 }"
+                    :disabled="!selectedSlotIso"
+                    @click="selectedSlotIso && (step = 4)"
+                  >
+                    <span class="step-badge">04</span>
+                    <span>Confirmar</span>
+                  </button>
+                </nav>
+
+                <!-- PASSO 1: SERVIÇOS -->
+                <div v-if="step === 1" class="step-panel">
+                  <div class="step-top">
+                    <div>
+                      <h3>Qual serviço você deseja fazer?</h3>
+                      <p>Toque no corte ou combo abaixo para continuar.</p>
+                    </div>
+                  </div>
+
+                  <div v-if="services.length >= 6" class="search-field">
+                    <Search :size="15" />
+                    <input v-model="serviceSearch" type="text" placeholder="Buscar corte, barba ou combo..." />
+                  </div>
+
+                  <div v-if="filteredServices.length === 0" class="empty-box inner">
+                    Esta barbearia ainda está cadastrando sua tabela de serviços. Fale diretamente no WhatsApp.
+                  </div>
+
+                  <div v-else class="services-list">
+                    <button
+                      v-for="srv in filteredServices"
+                      :key="srv.id"
+                      type="button"
+                      class="srv-item"
+                      :class="{ selected: selectedServiceId === srv.id }"
+                      @click="chooseService(srv.id)"
+                    >
+                      <div class="srv-visual">
+                        <img v-if="srv.image_url" :src="srv.image_url" :alt="srv.name" loading="lazy" />
+                        <div v-else class="srv-visual-fallback">
+                          <Scissors :size="20" />
+                        </div>
+                      </div>
+
+                      <div class="srv-content">
+                        <div class="srv-title-line">
+                          <strong>{{ srv.name }}</strong>
+                          <span class="srv-price">{{ formatMoney(srv.price_cents) }}</span>
+                        </div>
+                        <p v-if="srv.description" class="srv-desc">{{ srv.description }}</p>
+                        <div class="srv-meta">
+                          <span class="dur-tag"><Clock :size="12" /> {{ srv.duration_minutes }} min</span>
+                          <span class="pick-cue">Selecionar <ArrowRight :size="13" /></span>
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- PASSO 2: BARBEIROS -->
+                <div v-else-if="step === 2" class="step-panel">
+                  <div class="step-top row">
+                    <div>
+                      <h3>Escolha o profissional</h3>
+                      <p>
+                        Para <strong>{{ selectedService?.name }}</strong> · {{ formatMoney(selectedService?.price_cents || 0) }}
+                      </p>
+                    </div>
+                    <button type="button" class="btn-back" @click="step = 1">
+                      <ArrowLeft :size="13" /> Trocar serviço
+                    </button>
+                  </div>
+
+                  <div v-if="barbers.length >= 6" class="search-field">
+                    <Search :size="15" />
+                    <input v-model="barberSearch" type="text" placeholder="Buscar profissional pelo nome ou estilo..." />
+                  </div>
+
+                  <div v-if="filteredBarbers.length === 0" class="empty-box inner">
+                    Nenhum profissional disponível encontrado.
+                  </div>
+
+                  <div v-else class="barbers-pick-grid">
+                    <button
+                      v-for="b in filteredBarbers"
+                      :key="b.id"
+                      type="button"
+                      class="barber-pick-card"
+                      :class="{ selected: selectedBarberId === b.barber_id }"
+                      @click="chooseBarber(b.barber_id)"
+                    >
+                      <span class="bp-avatar">
+                        <img v-if="b.avatar_url" :src="b.avatar_url" :alt="b.display_name" />
+                        <template v-else>{{ initialsOf(b.display_name) }}</template>
+                      </span>
+                      <div class="bp-info">
+                        <div class="bp-name-row">
+                          <strong>{{ b.display_name }}</strong>
+                          <span class="avail-chip" :class="nextAvailabilityLabel(b).tone">
+                            {{ nextAvailabilityLabel(b).text }}
+                          </span>
+                        </div>
+                        <span class="bp-spec">{{ b.specialty || 'Barbeiro profissional' }}</span>
+                        <small class="bp-days">
+                          {{ formatWorkDays(b.work_days) }} · {{ trimSeconds(b.work_start) }}–{{ trimSeconds(b.work_end) }}
+                        </small>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- PASSO 3: DATA E HORÁRIO (AGRUPADOS POR PERÍODO) -->
+                <div v-else-if="step === 3" class="step-panel">
+                  <div class="step-top row">
+                    <div>
+                      <h3>Escolha a data e o horário</h3>
+                      <p>
+                        <strong>{{ selectedService?.name }}</strong> com <strong>{{ selectedBarber?.display_name }}</strong>
+                      </p>
+                    </div>
+                    <button type="button" class="btn-back" @click="step = 2">
+                      <ArrowLeft :size="13" /> Trocar barbeiro
+                    </button>
+                  </div>
+
+                  <div class="dates-strip">
+                    <button
+                      v-for="d in next14Days"
+                      :key="d.key"
+                      type="button"
+                      class="date-pill"
+                      :class="{ active: selectedDateKey === d.key, off: !d.available }"
+                      :disabled="!d.available"
+                      @click="
+                        () => {
+                          selectedDateKey = d.key
+                          selectedSlotIso = ''
+                        }
+                      "
+                    >
+                      <span class="dp-week">{{ d.weekdayLabel }}</span>
+                      <strong class="dp-day">{{ d.dayNum }}</strong>
+                      <span class="dp-status">{{ d.statusText }}</span>
+                    </button>
+                  </div>
+
+                  <div v-if="groupedSlots.length === 0" class="empty-box inner">
+                    Sem horários livres nesta data para {{ selectedBarber?.display_name }}. Escolha outro dia disponível acima.
+                  </div>
+
+                  <div v-else class="slot-groups">
+                    <div v-for="group in groupedSlots" :key="group.key" class="slot-group">
+                      <span class="slot-group-label">{{ group.label }}</span>
+                      <div class="slots-grid">
+                        <button
+                          v-for="slot in group.items"
+                          :key="slot.iso"
+                          type="button"
+                          class="slot-btn"
+                          :class="{ active: selectedSlotIso === slot.iso, busy: slot.busy }"
+                          :disabled="slot.busy"
+                          @click="chooseSlot(slot.iso)"
+                        >
+                          <span>{{ slot.label }}</span>
+                          <small v-if="slot.busy">Ocupado</small>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- PASSO 4: LOGIN / CONFIRMAÇÃO -->
+                <div v-else class="step-panel">
+                  <div class="step-top row">
+                    <div>
+                      <h3>Finalizar solicitação</h3>
+                      <p>
+                        Seu pedido será enviado para <strong>{{ selectedBarber?.display_name }}</strong> aprovar e confirmar.
+                      </p>
+                    </div>
+                    <button type="button" class="btn-back" @click="step = 3">
+                      <ArrowLeft :size="13" /> Trocar horário
+                    </button>
+                  </div>
+
+                  <div v-if="!isClientLoggedIn" class="auth-gate-box">
+                    <span class="gate-ico"><User :size="22" /></span>
+                    <h4>Entre ou crie sua conta para confirmar</h4>
+                    <p>
+                      Use sua conta <strong>Google</strong> ou <strong>E-mail e Senha</strong> para acompanhar a confirmação do
+                      barbeiro em tempo real e salvar seu histórico de cortes e valores.
+                    </p>
+                    <button type="button" class="cta-gold" @click="authModalOpen = true">
+                      <LogIn :size="15" />
+                      <span>Entrar com Google ou E-mail</span>
+                    </button>
+                  </div>
+
+                  <form v-else class="client-form" @submit.prevent="handleConfirmBooking">
+                    <div class="form-grid">
+                      <label class="field">
+                        <span>Seu nome completo *</span>
+                        <input v-model="clientForm.name" type="text" required placeholder="Ex.: Rafael Oliveira" />
+                      </label>
+                      <label class="field">
+                        <span>Seu WhatsApp *</span>
+                        <input v-model="clientForm.phone" type="tel" required placeholder="(19) 99999-9999" />
+                      </label>
+                      <label class="field full">
+                        <span>Observação para o barbeiro (opcional)</span>
+                        <input v-model="clientForm.notes" type="text" placeholder="Ex.: Degradê navalhado mais baixo nas laterais" />
+                      </label>
+                    </div>
+
+                    <p v-if="bookingErr" class="msg-err">{{ bookingErr }}</p>
+
+                    <button type="submit" class="cta-gold full" :disabled="booking">
+                      <Loader2 v-if="booking" :size="16" class="spin" />
+                      <CheckCircle2 v-else :size="16" />
+                      <span>{{ booking ? 'Enviando solicitação...' : 'Solicitar Agendamento' }}</span>
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              <!-- COLUNA LATERAL: RESUMO AO VIVO DA RESERVA -->
+              <aside class="booking-aside">
+                <div class="glass-card summary-card">
+                  <div class="summary-head">
+                    <span>RESUMO DA RESERVA</span>
+                    <strong>{{ shop.name }}</strong>
+                  </div>
+
+                  <div class="summary-rows">
+                    <button type="button" class="sum-row" :class="{ filled: !!selectedService }" @click="step = 1">
+                      <small>01 · Serviço</small>
+                      <div v-if="selectedService" class="sum-val">
+                        <strong>{{ selectedService.name }}</strong>
+                        <span>{{ selectedService.duration_minutes }} min · {{ formatMoney(selectedService.price_cents) }}</span>
+                      </div>
+                      <span v-else class="sum-empty">Escolha um corte ou serviço</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="sum-row"
+                      :class="{ filled: !!selectedBarber }"
+                      :disabled="!selectedService"
+                      @click="selectedService && (step = 2)"
+                    >
+                      <small>02 · Profissional</small>
+                      <div v-if="selectedBarber" class="sum-val inline-av">
+                        <span class="sum-av">
+                          <img v-if="selectedBarber.avatar_url" :src="selectedBarber.avatar_url" :alt="selectedBarber.display_name" />
+                          <template v-else>{{ initialsOf(selectedBarber.display_name) }}</template>
+                        </span>
+                        <div>
+                          <strong>{{ selectedBarber.display_name }}</strong>
+                          <span>{{ selectedBarber.specialty || 'Barbeiro profissional' }}</span>
+                        </div>
+                      </div>
+                      <span v-else class="sum-empty">Selecione o barbeiro</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="sum-row"
+                      :class="{ filled: !!selectedSlotIso }"
+                      :disabled="!selectedBarber"
+                      @click="selectedBarber && (step = 3)"
+                    >
+                      <small>03 · Data e horário</small>
+                      <div v-if="selectedSlotIso" class="sum-val">
+                        <strong class="brand-txt">{{ formatFullDateTime(selectedSlotIso) }}</strong>
+                      </div>
+                      <span v-else class="sum-empty">Defina o dia e a hora</span>
+                    </button>
+                  </div>
+
+                  <div class="summary-total">
+                    <span>Total estimado</span>
+                    <strong>{{ selectedService ? formatMoney(selectedService.price_cents) : 'R$ 0,00' }}</strong>
+                  </div>
+
+                  <ul class="trust-list">
+                    <li><ShieldCheck :size="14" class="brand-txt" /> Confirmação direta pelo barbeiro</li>
+                    <li><Clock :size="14" class="brand-txt" /> Horários reais sem fila de espera</li>
+                    <li><History :size="14" class="brand-txt" /> Histórico salvo na sua conta</li>
+                  </ul>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- CONHEÇA A EQUIPE (VITRINE DE PROFISSIONAIS) -->
+          <section v-if="barbers.length > 0 && !confirmedBooking" id="equipe" class="sf-container section-block">
+            <div class="section-heading">
+              <span class="kicker-pill"><Users :size="12" /> Profissionais</span>
+              <h2>Conheça a nossa equipe</h2>
+              <p>Escolha diretamente o seu barbeiro favorito e veja a disponibilidade real de cada cadeira.</p>
+            </div>
+
+            <div class="team-showcase-grid">
+              <article v-for="b in barbers" :key="b.id" class="glass-card team-card">
+                <div class="team-card-top">
+                  <div class="team-portrait">
+                    <img v-if="b.avatar_url" :src="b.avatar_url" :alt="b.display_name" loading="lazy" />
+                    <span v-else>{{ initialsOf(b.display_name) }}</span>
+                  </div>
+                  <span class="avail-chip" :class="nextAvailabilityLabel(b).tone">
+                    {{ nextAvailabilityLabel(b).text }}
+                  </span>
+                </div>
+
+                <div class="team-card-body">
+                  <h3>{{ b.display_name }}</h3>
+                  <p class="team-spec">{{ b.specialty || 'Especialista em corte e barba' }}</p>
+                  <div class="team-schedule-line">
+                    <Calendar :size="13" class="brand-txt" />
+                    <span>{{ formatWorkRange(b.work_days) }} · {{ trimSeconds(b.work_start) }} às {{ trimSeconds(b.work_end) }}</span>
+                  </div>
+                </div>
+
+                <button type="button" class="team-book-btn" @click="startBookingWithBarber(b.barber_id)">
+                  <span>Agendar com {{ firstNameOf(b.display_name) }}</span>
+                  <ArrowRight :size="14" />
+                </button>
+              </article>
+            </div>
+          </section>
+
+          <!-- GALERIA DO ESPAÇO & TRABALHOS -->
+          <section v-if="shop.gallery_urls.length > 0 && !confirmedBooking" id="espaco" class="sf-container section-block">
+            <div class="section-heading">
+              <span class="kicker-pill"><ImageIcon :size="12" /> Galeria</span>
+              <h2>Nosso espaço e trabalhos</h2>
+              <p>Conheça o ambiente da {{ shop.name }} e toque em qualquer foto para ampliar.</p>
+            </div>
+
+            <div class="gallery-bento">
               <button
                 v-for="(url, idx) in shop.gallery_urls"
                 :key="url"
                 type="button"
-                class="gal-thumb"
+                class="gal-card"
+                :class="{ featured: idx === 0 && shop.gallery_urls.length >= 3 }"
                 @click="lightboxUrl = url"
               >
                 <img :src="url" :alt="`${shop.name} foto ${idx + 1}`" loading="lazy" />
@@ -694,300 +1411,74 @@ function resetForNewBooking() {
             </div>
           </section>
 
-          <!-- COMPROVANTE DE SOLICITAÇÃO ENVIADA -->
-          <section v-if="confirmedBooking" class="receipt-card">
-            <div class="receipt-ico pending"><Clock :size="36" /></div>
-            <span class="receipt-eyebrow">AGENDAMENTO SOLICITADO</span>
-            <h2>Aguardando confirmação!</h2>
-            <p class="receipt-sub">
-              Seu pedido já chegou para <strong>{{ confirmedBooking.barber_name }}</strong> e para a barbearia aceitarem.
-              Você pode acompanhar o status ao vivo em <strong>Meus Agendamentos</strong>.
-            </p>
-
-            <dl class="receipt-details">
-              <div>
-                <dt>Status</dt>
-                <dd class="brand-txt">Aguardando confirmação</dd>
-              </div>
-              <div>
-                <dt>Barbearia</dt>
-                <dd>{{ confirmedBooking.shop_name }}</dd>
-              </div>
-              <div>
-                <dt>Endereço</dt>
-                <dd>{{ confirmedBooking.shop_address }} · {{ confirmedBooking.shop_city }}</dd>
-              </div>
-              <div>
-                <dt>Serviço</dt>
-                <dd>{{ confirmedBooking.service_name }} ({{ confirmedBooking.duration_minutes }} min)</dd>
-              </div>
-              <div>
-                <dt>Profissional</dt>
-                <dd>{{ confirmedBooking.barber_name }}</dd>
-              </div>
-              <div>
-                <dt>Data e horário</dt>
-                <dd class="brand-txt">{{ formatFullDateTime(confirmedBooking.scheduled_at) }}</dd>
-              </div>
-              <div>
-                <dt>Valor</dt>
-                <dd class="ok-txt">{{ formatMoney(confirmedBooking.price_cents) }}</dd>
-              </div>
-            </dl>
-
-            <div class="receipt-actions">
-              <a :href="confirmWhatsappUrl" target="_blank" rel="noopener noreferrer" class="brand-btn">
-                <MessageCircle :size="16" />
-                <span>Avisar no WhatsApp da Barbearia</span>
-              </a>
-              <button type="button" class="ghost-btn" @click="activeView = 'account'">Ver Meus Agendamentos</button>
-              <button type="button" class="ghost-btn" @click="resetForNewBooking">Fazer outro agendamento</button>
-            </div>
-          </section>
-
-          <!-- FLUXO INTERATIVO DE AGENDAMENTO EM 4 PASSOS -->
-          <section v-else class="booking-shell">
-            <nav class="steps-nav" aria-label="Etapas do agendamento">
-              <button type="button" :class="{ active: step === 1, done: step > 1 }" @click="step = 1">
-                <span class="step-num"><Check v-if="step > 1" :size="12" /><template v-else>1</template></span>
-                <span>Serviço</span>
-              </button>
-              <button
-                type="button"
-                :class="{ active: step === 2, done: step > 2 }"
-                :disabled="!selectedService"
-                @click="selectedService && (step = 2)"
-              >
-                <span class="step-num"><Check v-if="step > 2" :size="12" /><template v-else>2</template></span>
-                <span>Barbeiro</span>
-              </button>
-              <button
-                type="button"
-                :class="{ active: step === 3, done: step > 3 }"
-                :disabled="!selectedBarber"
-                @click="selectedBarber && (step = 3)"
-              >
-                <span class="step-num"><Check v-if="step > 3" :size="12" /><template v-else>3</template></span>
-                <span>Horário</span>
-              </button>
-              <button
-                type="button"
-                :class="{ active: step === 4 }"
-                :disabled="!selectedSlotIso"
-                @click="selectedSlotIso && (step = 4)"
-              >
-                <span class="step-num">4</span>
-                <span>Confirmar</span>
-              </button>
-            </nav>
-
-            <!-- PASSO 1: SERVIÇOS -->
-            <div v-if="step === 1" class="step-body">
-              <div class="step-head">
-                <h2><Scissors :size="17" class="brand-txt" /> Escolha o corte ou serviço</h2>
-                <p>Toque no serviço desejado para ver os profissionais disponíveis.</p>
-              </div>
-
-              <div v-if="services.length === 0" class="empty-box">
-                Esta barbearia ainda está cadastrando sua tabela de serviços. Fale diretamente no WhatsApp acima.
-              </div>
-
-              <div v-else class="services-grid">
-                <button
-                  v-for="srv in services"
-                  :key="srv.id"
-                  type="button"
-                  class="srv-card"
-                  :class="{ selected: selectedServiceId === srv.id }"
-                  @click="chooseService(srv.id)"
-                >
-                  <div v-if="srv.image_url" class="srv-photo">
-                    <img :src="srv.image_url" :alt="srv.name" loading="lazy" />
-                  </div>
-                  <div class="srv-info">
-                    <strong>{{ srv.name }}</strong>
-                    <p v-if="srv.description">{{ srv.description }}</p>
-                    <div class="srv-footer">
-                      <span class="srv-price">{{ formatMoney(srv.price_cents) }}</span>
-                      <span class="srv-dur"><Clock :size="12" /> {{ srv.duration_minutes }} min</span>
+          <!-- COMO FUNCIONA + LOCALIZAÇÃO E CONTATO -->
+          <section v-if="!confirmedBooking" id="localizacao" class="sf-container section-block">
+            <div class="closing-grid">
+              <article class="glass-card closing-card">
+                <span class="kicker-pill"><Sparkles :size="12" /> Simples e Rápido</span>
+                <h3>Como funciona o agendamento</h3>
+                <ol class="how-list">
+                  <li>
+                    <span class="how-num">01</span>
+                    <div>
+                      <strong>Escolha serviço e barbeiro</strong>
+                      <p>Veja valores, tempo de cada atendimento e os horários livres em tempo real.</p>
                     </div>
+                  </li>
+                  <li>
+                    <span class="how-num">02</span>
+                    <div>
+                      <strong>Envie sua solicitação</strong>
+                      <p>Entre com Google ou e-mail e solicite o horário sem pagar nada antecipado.</p>
+                    </div>
+                  </li>
+                  <li>
+                    <span class="how-num">03</span>
+                    <div>
+                      <strong>Acompanhe a confirmação</strong>
+                      <p>O barbeiro confirma direto pelo sistema e tudo fica salvo no seu histórico.</p>
+                    </div>
+                  </li>
+                </ol>
+              </article>
+
+              <article class="glass-card closing-card location-card">
+                <span class="kicker-pill"><MapPin :size="12" /> Onde Estamos</span>
+                <h3>{{ shop.name }}</h3>
+                <p class="loc-address">{{ shop.address }}<br />{{ shop.city }}</p>
+
+                <div class="loc-meta-box">
+                  <div>
+                    <small>HORÁRIO DE ATENDIMENTO</small>
+                    <strong>{{ shopHoursInfo.daysLabel }} · {{ shopHoursInfo.hoursLabel }}</strong>
                   </div>
-                </button>
-              </div>
-            </div>
-
-            <!-- PASSO 2: BARBEIROS -->
-            <div v-else-if="step === 2" class="step-body">
-              <div class="step-head-row">
-                <div>
-                  <h2><User :size="17" class="brand-txt" /> Escolha o profissional</h2>
-                  <p>Serviço escolhido: <strong>{{ selectedService?.name }}</strong> ({{ formatMoney(selectedService?.price_cents || 0) }})</p>
-                </div>
-                <button type="button" class="back-step-btn" @click="step = 1">
-                  <ArrowLeft :size="14" /> Trocar serviço
-                </button>
-              </div>
-
-              <div v-if="barbers.length > 5" class="search-wrap">
-                <Search :size="15" />
-                <input v-model="barberSearch" type="text" placeholder="Buscar barbeiro pelo nome ou especialidade..." />
-              </div>
-
-              <div v-if="filteredBarbers.length === 0" class="empty-box">
-                Nenhum profissional disponível encontrado.
-              </div>
-
-              <div v-else class="barbers-grid">
-                <button
-                  v-for="b in filteredBarbers"
-                  :key="b.id"
-                  type="button"
-                  class="barber-card"
-                  :class="{ selected: selectedBarberId === b.barber_id }"
-                  @click="chooseBarber(b.barber_id)"
-                >
-                  <span class="barber-avatar">
-                    <img v-if="b.avatar_url" :src="b.avatar_url" :alt="b.display_name" />
-                    <template v-else>{{ initialsOf(b.display_name) }}</template>
-                  </span>
-                  <div class="barber-meta">
-                    <strong>{{ b.display_name }}</strong>
-                    <span class="barber-spec">{{ b.specialty || 'Barbeiro profissional' }}</span>
-                    <small>Atende: {{ formatWorkDays(b.work_days) }}</small>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <!-- PASSO 3: DATA E HORÁRIO -->
-            <div v-else-if="step === 3" class="step-body">
-              <div class="step-head-row">
-                <div>
-                  <h2><Calendar :size="17" class="brand-txt" /> Escolha o dia e o horário</h2>
-                  <p>
-                    <strong>{{ selectedService?.name }}</strong> com <strong>{{ selectedBarber?.display_name }}</strong>
-                  </p>
-                </div>
-                <button type="button" class="back-step-btn" @click="step = 2">
-                  <ArrowLeft :size="14" /> Trocar profissional
-                </button>
-              </div>
-
-              <!-- Seletor horizontal de 14 dias indicando Folga / Indisponível / Lotado -->
-              <div class="dates-strip">
-                <button
-                  v-for="d in next14Days"
-                  :key="d.key"
-                  type="button"
-                  class="date-pill"
-                  :class="{ active: selectedDateKey === d.key, off: !d.available }"
-                  :disabled="!d.available"
-                  @click="
-                    () => {
-                      selectedDateKey = d.key
-                      selectedSlotIso = ''
-                    }
-                  "
-                >
-                  <span class="dp-week">{{ d.weekdayLabel }}</span>
-                  <strong class="dp-day">{{ d.dayNum }}</strong>
-                  <span class="dp-month">{{ d.statusText }}</span>
-                </button>
-              </div>
-
-              <div v-if="availableSlots.length === 0" class="empty-box">
-                Este profissional não possui horários livres nesta data. Escolha outro dia disponível acima.
-              </div>
-
-              <div v-else class="slots-grid">
-                <button
-                  v-for="slot in availableSlots"
-                  :key="slot.iso"
-                  type="button"
-                  class="slot-btn"
-                  :class="{ active: selectedSlotIso === slot.iso, busy: slot.busy }"
-                  :disabled="slot.busy"
-                  @click="chooseSlot(slot.iso)"
-                >
-                  <span>{{ slot.label }}</span>
-                  <small v-if="slot.busy">Ocupado</small>
-                </button>
-              </div>
-            </div>
-
-            <!-- PASSO 4: CONTA DO CLIENTE + CONFIRMAÇÃO -->
-            <div v-else class="step-body">
-              <div class="step-head-row">
-                <div>
-                  <h2><CheckCircle2 :size="17" class="brand-txt" /> Finalizar Agendamento</h2>
-                  <p>O pedido será enviado para <strong>{{ selectedBarber?.display_name }}</strong> aceitar e confirmar seu horário.</p>
-                </div>
-                <button type="button" class="back-step-btn" @click="step = 3">
-                  <ArrowLeft :size="14" /> Trocar horário
-                </button>
-              </div>
-
-              <div class="summary-pill-box">
-                <div>
-                  <span>Serviço</span>
-                  <strong>{{ selectedService?.name }} · {{ formatMoney(selectedService?.price_cents || 0) }}</strong>
-                </div>
-                <div>
-                  <span>Profissional</span>
-                  <strong>{{ selectedBarber?.display_name }}</strong>
-                </div>
-                <div>
-                  <span>Data e Horário</span>
-                  <strong class="brand-txt">{{ formatFullDateTime(selectedSlotIso) }}</strong>
-                </div>
-              </div>
-
-              <!-- Se ainda não entrou na conta de cliente -->
-              <div v-if="!isClientLoggedIn" class="auth-gate-box">
-                <h3>Entre ou crie sua conta para agendar</h3>
-                <p>
-                  Com sua conta (Google ou E-mail e Senha), você acompanha quando o barbeiro confirmar seu horário e vê todo o
-                  seu histórico de cortes e valores pagos.
-                </p>
-                <button type="button" class="brand-btn" @click="authModalOpen = true">
-                  <LogIn :size="15" />
-                  <span>Entrar com Google ou E-mail</span>
-                </button>
-              </div>
-
-              <!-- Já autenticado: confirma dados e envia -->
-              <form v-else class="client-form" @submit.prevent="handleConfirmBooking">
-                <div class="form-grid">
-                  <label class="field">
-                    <span>Seu nome completo *</span>
-                    <input v-model="clientForm.name" type="text" required placeholder="Ex.: Rafael Oliveira" />
-                  </label>
-                  <label class="field">
-                    <span>Seu WhatsApp *</span>
-                    <input v-model="clientForm.phone" type="tel" required placeholder="(19) 99999-9999" />
-                  </label>
-                  <label class="field full">
-                    <span>Alguma observação? (opcional)</span>
-                    <input v-model="clientForm.notes" type="text" placeholder="Ex.: Preferência de máquina ou detalhe do corte" />
-                  </label>
                 </div>
 
-                <p v-if="bookingErr" class="msg-err">{{ bookingErr }}</p>
-
-                <button type="submit" class="brand-btn full" :disabled="booking">
-                  <Loader2 v-if="booking" :size="16" class="spin" />
-                  <Check v-else :size="16" />
-                  <span>{{ booking ? 'Enviando solicitação...' : 'Solicitar Agendamento' }}</span>
-                </button>
-              </form>
+                <div class="loc-actions">
+                  <a :href="mapsUrl" target="_blank" rel="noopener noreferrer" class="cta-gold">
+                    <Navigation :size="15" />
+                    <span>Abrir rota no Google Maps</span>
+                  </a>
+                  <a
+                    :href="waUrl(shop.phone_whatsapp, `Olá ${shop.name}, gostaria de tirar uma dúvida!`)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn-glass"
+                  >
+                    <MessageCircle :size="15" />
+                    <span>Chamar no WhatsApp</span>
+                  </a>
+                </div>
+              </article>
             </div>
           </section>
         </template>
       </main>
 
       <footer class="sf-footer">
-        <div class="sf-container">
+        <div class="sf-container footer-row">
           <span>{{ shop.name }} · {{ shop.city }}</span>
+          <span>Agendamento online exclusivo</span>
         </div>
       </footer>
 
@@ -1017,8 +1508,8 @@ function resetForNewBooking() {
 <style scoped>
 .storefront-root {
   --brand: #d4ad55;
+  position: relative;
   min-height: 100vh;
-  background: #000000;
   color: var(--ink);
   display: flex;
   flex-direction: column;
@@ -1026,9 +1517,9 @@ function resetForNewBooking() {
 
 .sf-container {
   width: 100%;
-  max-width: 960px;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 0 1.1rem;
+  padding: 0 1.15rem;
 }
 
 .brand-txt {
@@ -1039,58 +1530,293 @@ function resetForNewBooking() {
   color: #5ee0a4;
 }
 
-/* Barra superior do Cliente */
-.client-topbar {
-  background: #080808;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  padding: 0.6rem 0;
+.muted-lead {
+  margin: 0.35rem 0 0;
+  color: var(--ink-muted);
+  font-size: 0.9rem;
 }
 
-.topbar-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
+.truncate {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.topbar-nav {
-  display: flex;
-  gap: 0.4rem;
+/* Superfície translúcida pura preta que deixa os brilhos dourados aparecerem atrás */
+.glass-card {
+  background: rgba(10, 10, 10, 0.78);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 22px;
 }
 
-.topbar-nav button {
+/* Botões principais */
+.cta-gold {
   display: inline-flex;
   align-items: center;
-  gap: 0.36rem;
-  padding: 0.42rem 0.8rem;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.8rem 1.35rem;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #0c0c0c;
-  color: var(--ink-muted);
+  border: 0;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 95%, #fff 12%), var(--brand));
+  color: #080808;
   font-family: inherit;
-  font-size: 0.76rem;
+  font-size: 0.88rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--brand) 24%, transparent);
+  transition: transform 0.18s ease, filter 0.18s ease, box-shadow 0.18s ease;
+}
+
+.cta-gold:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow: 0 14px 34px color-mix(in srgb, var(--brand) 34%, transparent);
+}
+
+.cta-gold:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cta-gold.lg {
+  padding: 0.92rem 1.6rem;
+  font-size: 0.93rem;
+}
+
+.cta-gold.full {
+  width: 100%;
+}
+
+.btn-glass {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.78rem 1.15rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(14, 14, 14, 0.74);
+  backdrop-filter: blur(12px);
+  color: #f4f1ea;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.btn-glass:hover {
+  border-color: color-mix(in srgb, var(--brand) 60%, transparent);
+  color: var(--brand);
+  background: rgba(18, 18, 18, 0.88);
+}
+
+.btn-glass.sm {
+  padding: 0.52rem 0.9rem;
+  font-size: 0.78rem;
+}
+
+.btn-danger-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.52rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid rgba(243, 149, 149, 0.28);
+  background: rgba(243, 149, 149, 0.08);
+  color: #f39595;
+  font-family: inherit;
+  font-size: 0.78rem;
   font-weight: 600;
   cursor: pointer;
 }
 
-.topbar-nav button.active {
-  border-color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 16%, #0c0c0c);
+.kicker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.32rem 0.78rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand) 38%, transparent);
+  background: color-mix(in srgb, var(--brand) 10%, rgba(10, 10, 10, 0.8));
+  color: var(--brand);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Estados de carregamento / erro */
+.state-screen {
+  position: relative;
+  z-index: 2;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.85rem;
+  padding: 1.5rem;
+  text-align: center;
+}
+
+.state-card {
+  max-width: 440px;
+  padding: 2.2rem 1.7rem;
+  border-radius: 22px;
+  background: rgba(12, 12, 12, 0.85);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.state-card h1 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+
+.state-card p {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--ink-muted);
+  line-height: 1.55;
+}
+
+/* NAVBAR FIXA MINIMALISTA */
+.sf-navbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: rgba(5, 5, 5, 0.76);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.nav-row {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+.nav-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  padding: 0;
+}
+
+.nav-logo {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  overflow: hidden;
+  background: #0d0d0d;
+  border: 1.5px solid color-mix(in srgb, var(--brand) 65%, transparent);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  font-size: 0.78rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.nav-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.nav-brand-txt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nav-brand-txt strong {
+  font-size: 0.9rem;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+.nav-brand-txt small {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+.nav-links {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: rgba(15, 15, 15, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 0.25rem;
+  border-radius: 999px;
+}
+
+.nav-links button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.85rem;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease;
+}
+
+.nav-links button:hover {
+  color: #f4f1ea;
+}
+
+.nav-links button.active {
+  background: color-mix(in srgb, var(--brand) 18%, #121212);
   color: var(--brand);
 }
 
 .auth-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.36rem;
-  padding: 0.44rem 0.85rem;
+  gap: 0.38rem;
+  padding: 0.48rem 0.95rem;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--brand) 52%, transparent);
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand) 50%, transparent);
+  background: color-mix(in srgb, var(--brand) 12%, rgba(12, 12, 12, 0.85));
   color: var(--brand);
   font-family: inherit;
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   font-weight: 700;
   cursor: pointer;
 }
@@ -1098,23 +1824,35 @@ function resetForNewBooking() {
 .logged-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.28rem 0.55rem 0.28rem 0.32rem;
+  gap: 0.35rem;
+  padding: 0.24rem 0.55rem 0.24rem 0.28rem;
   border-radius: 999px;
-  background: #111111;
+  background: rgba(18, 18, 18, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
+.logged-profile-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
 .mini-av {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 999px;
   overflow: hidden;
   background: color-mix(in srgb, var(--brand) 22%, #111);
   color: var(--brand);
   display: grid;
   place-items: center;
-  font-size: 0.65rem;
+  font-size: 0.66rem;
   font-weight: 800;
 }
 
@@ -1125,9 +1863,9 @@ function resetForNewBooking() {
 }
 
 .logged-name {
-  font-size: 0.75rem;
+  font-size: 0.76rem;
   font-weight: 600;
-  max-width: 130px;
+  max-width: 100px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1140,632 +1878,588 @@ function resetForNewBooking() {
   cursor: pointer;
   display: grid;
   place-items: center;
+  padding: 0.2rem;
 }
 
 .out-ico:hover {
   color: #f39595;
 }
 
-/* Estados */
-.state-screen {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.8rem;
-  padding: 1.5rem;
-  text-align: center;
-}
-
-.state-card {
-  max-width: 440px;
-  padding: 2rem 1.6rem;
-  border-radius: 18px;
-  background: #0c0c0c;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.65rem;
-}
-
-.state-card h1 {
-  margin: 0;
-  font-size: 1.25rem;
-}
-
-.state-card p {
-  margin: 0;
-  font-size: 0.88rem;
-  color: var(--ink-muted);
-  line-height: 1.55;
-}
-
-/* Hero da Barbearia */
-.shop-hero {
+/* MAIN WRAPPER ACIMA DOS BRILHOS */
+.sf-main {
   position: relative;
-  min-height: 230px;
+  z-index: 2;
+  flex: 1;
+  padding: 1.5rem 0 4rem;
   display: flex;
-  align-items: flex-end;
-  padding: 2rem 0 1.65rem;
-  overflow: hidden;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-direction: column;
+  gap: 3.25rem;
 }
 
-.hero-cover,
-.hero-fallback,
-.hero-scrim {
+/* HERO EDITORIAL */
+.hero-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.hero-card {
+  position: relative;
+  min-height: 360px;
+  border-radius: 28px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--brand) 24%, rgba(255, 255, 255, 0.1));
+  background: rgba(8, 8, 8, 0.8);
+  padding: 1.6rem 2rem 2.1rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 2.4rem;
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.55);
+}
+
+.hero-cover-img,
+.hero-ambient-fallback,
+.hero-vignette {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
 }
 
-.hero-cover {
+.hero-cover-img {
   object-fit: cover;
+  filter: brightness(0.75) saturate(0.95);
 }
 
-.hero-fallback {
-  background: radial-gradient(circle at top right, color-mix(in srgb, var(--brand) 28%, #050505), #000000 72%);
+.hero-ambient-fallback {
+  background:
+    radial-gradient(circle at 82% 18%, color-mix(in srgb, var(--brand) 22%, transparent) 0%, transparent 52%),
+    radial-gradient(circle at 12% 90%, color-mix(in srgb, var(--brand) 12%, transparent) 0%, transparent 48%),
+    linear-gradient(150deg, rgba(16, 16, 16, 0.84) 0%, rgba(5, 5, 5, 0.92) 100%);
 }
 
-.hero-scrim {
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.35) 0%, rgba(0, 0, 0, 0.92) 100%);
+.hero-vignette {
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.32) 0%,
+    rgba(0, 0, 0, 0.65) 52%,
+    rgba(0, 0, 0, 0.94) 100%
+  );
 }
 
-.hero-inner {
+.hero-top-pills {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.live-status-pill,
+.city-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.38rem 0.85rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  background: rgba(8, 8, 8, 0.72);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e9e4da;
+}
+
+.live-status-pill.open {
+  border-color: rgba(94, 224, 164, 0.38);
+  color: #8df0c1;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--brand);
+  box-shadow: 0 0 10px var(--brand);
+}
+
+.live-status-pill.open .status-dot {
+  background: #5ee0a4;
+  box-shadow: 0 0 10px #5ee0a4;
+}
+
+.hero-body {
   position: relative;
   z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 1.1rem;
+  gap: 1.6rem;
 }
 
-.hero-brand-row {
+.hero-identity {
   display: flex;
-  align-items: center;
-  gap: 1rem;
+  align-items: flex-end;
+  gap: 1.25rem;
+  max-width: 660px;
   min-width: 0;
 }
 
-.shop-logo {
-  width: 70px;
-  height: 70px;
-  border-radius: 18px;
+.hero-emblem {
+  width: 82px;
+  height: 82px;
+  border-radius: 22px;
   overflow: hidden;
-  background: #0c0c0c;
-  border: 2px solid var(--brand);
+  background: #0b0b0b;
+  border: 2px solid color-mix(in srgb, var(--brand) 85%, transparent);
   color: var(--brand);
   display: grid;
   place-items: center;
-  font-size: 1.3rem;
+  font-size: 1.5rem;
   font-weight: 800;
   flex-shrink: 0;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 
-.shop-logo img {
+.hero-emblem img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.hero-titles {
+.hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
   min-width: 0;
 }
 
-.open-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.2rem 0.6rem;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--brand) 16%, transparent);
-  border: 1px solid color-mix(in srgb, var(--brand) 48%, transparent);
-  color: var(--brand);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.hero-titles h1 {
-  margin: 0.3rem 0 0;
-  font-size: clamp(1.35rem, 4vw, 1.95rem);
+.hero-copy h1 {
+  margin: 0;
+  font-size: clamp(1.85rem, 4.2vw, 3.1rem);
   font-weight: 800;
-  line-height: 1.15;
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  color: #ffffff;
 }
 
 .hero-tagline {
-  margin: 0.24rem 0 0;
-  font-size: 0.85rem;
-  color: #d6d6d6;
-}
-
-.hero-address {
-  margin: 0.32rem 0 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.32rem;
-  font-size: 0.78rem;
-  color: var(--ink-muted);
-}
-
-.hero-wa-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.58rem 1rem;
-  border-radius: 999px;
-  border: 1px solid rgba(82, 209, 152, 0.48);
-  background: rgba(82, 209, 152, 0.14);
-  color: #79e6b4;
-  font-size: 0.78rem;
-  font-weight: 700;
-  text-decoration: none;
-  flex-shrink: 0;
-}
-
-.sf-main {
-  flex: 1;
-  padding-top: 1.45rem;
-  padding-bottom: 3.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1.35rem;
-}
-
-/* Conta do Cliente */
-.account-shell {
-  padding: clamp(1.1rem, 3vw, 1.6rem);
-  border-radius: 20px;
-  background: #0c0c0c;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  display: flex;
-  flex-direction: column;
-  gap: 1.2rem;
-}
-
-.acc-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.85rem;
-}
-
-.acc-head h2 {
   margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  font-size: 1.1rem;
-}
-
-.acc-head p {
-  margin: 0.25rem 0 0;
-  font-size: 0.8rem;
-  color: var(--ink-muted);
-}
-
-.acc-kpis {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.7rem;
-}
-
-@media (min-width: 620px) {
-  .acc-kpis {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.acc-kpi {
-  padding: 0.95rem 1rem;
-  border-radius: 12px;
-  background: #050505;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-}
-
-@media (max-width: 619px) {
-  .acc-kpi.highlight {
-    grid-column: span 2;
-  }
-}
-
-.acc-kpi span {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.72rem;
-  color: var(--ink-muted);
-}
-
-.acc-kpi strong {
-  font-size: 1.25rem;
-  font-weight: 800;
-}
-
-.hist-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.8rem;
-}
-
-.hist-card {
-  padding: 1rem 1.1rem;
-  border-radius: 13px;
-  background: #050505;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  display: flex;
-  flex-direction: column;
-  gap: 0.8rem;
-}
-
-.hist-main {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.85rem;
-}
-
-.hist-thumb {
-  width: 58px;
-  height: 58px;
-  border-radius: 10px;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.hist-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.hist-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.hist-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.45rem;
-}
-
-.hist-date {
-  font-size: 0.74rem;
-  font-weight: 700;
-  color: var(--brand);
-  text-transform: capitalize;
-}
-
-.hist-info h3 {
-  margin: 0.18rem 0 0.22rem;
   font-size: 0.96rem;
+  color: rgba(242, 238, 230, 0.82);
+  line-height: 1.48;
+  max-width: 520px;
 }
 
-.hist-sub {
-  margin: 0;
-  font-size: 0.8rem;
-  color: var(--ink-muted);
-}
-
-.reject-note {
-  margin: 0.3rem 0 0;
-  font-size: 0.76rem;
-  color: #f39595;
-}
-
-.status-pill {
-  padding: 0.18rem 0.6rem;
-  border-radius: 999px;
-  font-size: 0.68rem;
-  font-weight: 700;
-}
-
-.status-pill.pending {
-  color: #f0c26b;
-  background: rgba(240, 194, 107, 0.12);
-  border: 1px solid rgba(240, 194, 107, 0.4);
-}
-
-.status-pill.confirmed {
-  color: #5ee0a4;
-  background: rgba(82, 209, 152, 0.12);
-  border: 1px solid rgba(82, 209, 152, 0.4);
-}
-
-.status-pill.completed {
-  color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--brand) 44%, transparent);
-}
-
-.status-pill.cancelled,
-.status-pill.no_show {
-  color: #f39595;
-  background: rgba(243, 149, 149, 0.1);
-  border: 1px solid rgba(243, 149, 149, 0.36);
-}
-
-.hist-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-}
-
-.cancel-appt-btn,
-.rebook-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.32rem;
-  padding: 0.42rem 0.78rem;
-  border-radius: 8px;
-  background: transparent;
-  font-family: inherit;
-  font-size: 0.76rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.cancel-appt-btn {
-  border: 1px solid rgba(243, 149, 149, 0.4);
-  color: #f39595;
-}
-
-.rebook-btn {
-  border: 1px solid color-mix(in srgb, var(--brand) 48%, transparent);
-  color: var(--brand);
-}
-
-/* Galeria */
-.gallery-section {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-}
-
-.sec-mini-head {
+.hero-addr-line {
+  margin: 0.15rem 0 0;
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.78rem;
-  font-weight: 700;
+  font-size: 0.82rem;
   color: var(--ink-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
 }
 
-.gallery-strip {
+.hero-actions {
   display: flex;
-  gap: 0.65rem;
-  overflow-x: auto;
-  padding-bottom: 0.25rem;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.6rem;
 }
 
-.gal-thumb {
-  width: 144px;
-  height: 98px;
-  border-radius: 12px;
-  overflow: hidden;
-  padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #0c0c0c;
+.hero-secondary-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* FAIXA BENTO DE 4 INFORMAÇÕES */
+.info-bento {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.bento-item {
+  padding: 1.05rem 1.15rem;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  text-align: left;
+  text-decoration: none;
+  color: inherit;
+  font-family: inherit;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+.bento-item.interactive {
   cursor: pointer;
+}
+
+.bento-item.interactive:hover {
+  border-color: color-mix(in srgb, var(--brand) 50%, transparent);
+  transform: translateY(-2px);
+}
+
+.bento-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--brand) 12%, #0c0c0c);
+  border: 1px solid color-mix(in srgb, var(--brand) 28%, transparent);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
 }
 
-.gal-thumb img {
+.bento-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  min-width: 0;
+}
+
+.bento-txt small {
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--ink-muted);
+}
+
+.bento-txt strong {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #f6f3ec;
+}
+
+.bento-txt > span {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.map-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  color: var(--brand) !important;
+  font-weight: 600;
+}
+
+.avatar-stack {
+  display: flex;
+  align-items: center;
+  margin-top: 0.2rem;
+}
+
+.stack-av,
+.stack-more {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1.5px solid #0b0b0b;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--brand) 20%, #141414);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  font-size: 0.6rem;
+  font-weight: 800;
+  margin-left: -6px;
+}
+
+.stack-av:first-child {
+  margin-left: 0;
+}
+
+.stack-av img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  display: block;
 }
 
-/* Shell de Agendamento */
-.booking-shell {
-  border-radius: 20px;
-  background: #0c0c0c;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  overflow: hidden;
+.stack-more {
+  background: #1a1a1a;
+  color: #e6e0d4;
 }
 
-.steps-nav {
+/* CABEÇALHO DE SEÇÃO */
+.section-block {
+  scroll-margin-top: 84px;
+}
+
+.section-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin-bottom: 1.5rem;
+}
+
+.section-heading h2 {
+  margin: 0;
+  font-size: clamp(1.45rem, 3vw, 2.05rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+}
+
+.section-heading p {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.92rem;
+  max-width: 600px;
+}
+
+/* ESTÚDIO DE AGENDAMENTO (2 COLUNAS) */
+.booking-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.booking-stage {
+  padding: 1.45rem;
+}
+
+.steps-bar {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.45rem;
+  padding-bottom: 1.25rem;
+  margin-bottom: 1.35rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: #111111;
 }
 
-.steps-nav button {
+.steps-bar button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.42rem;
-  padding: 0.88rem 0.35rem;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--ink-dim);
+  gap: 0.45rem;
+  padding: 0.62rem 0.65rem;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(16, 16, 16, 0.7);
+  color: var(--ink-muted);
   font-family: inherit;
-  font-size: 0.76rem;
-  font-weight: 700;
+  font-size: 0.8rem;
+  font-weight: 600;
   cursor: pointer;
+  transition: all 0.16s ease;
 }
 
-.steps-nav button:disabled {
-  cursor: default;
-  opacity: 0.5;
+.steps-bar button:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
 }
 
-.steps-nav button.active {
-  color: var(--ink);
-  border-bottom-color: var(--brand);
+.steps-bar button.active {
+  border-color: color-mix(in srgb, var(--brand) 65%, transparent);
+  background: color-mix(in srgb, var(--brand) 14%, rgba(14, 14, 14, 0.92));
+  color: #ffffff;
 }
 
-.steps-nav button.done {
-  color: var(--brand);
+.steps-bar button.done {
+  border-color: rgba(94, 224, 164, 0.32);
+  color: #8df0c1;
 }
 
-.step-num {
-  width: 20px;
-  height: 20px;
+.step-badge {
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
-  border: 1px solid currentColor;
+  background: rgba(255, 255, 255, 0.08);
   display: grid;
   place-items: center;
-  font-size: 0.68rem;
+  font-size: 0.66rem;
+  font-weight: 800;
   flex-shrink: 0;
 }
 
-.steps-nav button.active .step-num {
+.steps-bar button.active .step-badge {
   background: var(--brand);
-  border-color: var(--brand);
-  color: #090909;
+  color: #080808;
 }
 
-.step-body {
-  padding: clamp(1.1rem, 3vw, 1.65rem);
+.steps-bar button.done .step-badge {
+  background: rgba(94, 224, 164, 0.2);
+  color: #5ee0a4;
+}
+
+.step-panel {
   display: flex;
   flex-direction: column;
   gap: 1.15rem;
 }
 
-.step-head h2,
-.step-head-row h2 {
+.step-top h3 {
   margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.48rem;
-  font-size: 1.08rem;
+  font-size: 1.12rem;
+  font-weight: 700;
 }
 
-.step-head p,
-.step-head-row p {
+.step-top p {
   margin: 0.25rem 0 0;
-  font-size: 0.8rem;
+  font-size: 0.84rem;
   color: var(--ink-muted);
 }
 
-.step-head-row {
+.step-top.row {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
 }
 
-.back-step-btn {
+.btn-back {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.42rem 0.78rem;
+  padding: 0.45rem 0.82rem;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0d0d0d;
   color: var(--ink-muted);
   font-family: inherit;
-  font-size: 0.74rem;
+  font-size: 0.76rem;
   font-weight: 600;
   cursor: pointer;
 }
 
-.back-step-btn:hover {
-  color: var(--ink);
+.btn-back:hover {
   border-color: var(--brand);
+  color: var(--brand);
 }
 
-/* Serviços */
-.services-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.8rem;
-}
-
-@media (min-width: 640px) {
-  .services-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.srv-card {
-  width: 100%;
-  text-align: left;
+.search-field {
   display: flex;
-  align-items: flex-start;
-  gap: 0.85rem;
-  padding: 0.95rem;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.62rem 0.9rem;
   border-radius: 14px;
-  background: #050505;
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: #080808;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--ink-muted);
+}
+
+.search-field input {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: none;
   color: var(--ink);
   font-family: inherit;
+  font-size: 0.86rem;
+}
+
+/* LISTA DE SERVIÇOS */
+.services-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.srv-item {
+  display: flex;
+  gap: 0.9rem;
+  padding: 0.85rem;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(14, 14, 14, 0.82);
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease, background 0.18s ease;
 }
 
-.srv-card:hover,
-.srv-card.selected {
-  border-color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 7%, #050505);
+.srv-item:hover,
+.srv-item.selected {
+  border-color: color-mix(in srgb, var(--brand) 72%, transparent);
+  background: color-mix(in srgb, var(--brand) 8%, rgba(16, 16, 16, 0.94));
+  transform: translateY(-2px);
 }
 
-.srv-photo {
-  width: 72px;
-  height: 72px;
-  border-radius: 12px;
+.srv-visual {
+  width: 78px;
+  height: 78px;
+  border-radius: 14px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.1);
   flex-shrink: 0;
+  background: #080808;
+  border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-.srv-photo img {
+.srv-visual img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.srv-info {
+.srv-visual-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--brand);
+  background: radial-gradient(circle at center, color-mix(in srgb, var(--brand) 16%, #0c0c0c), #070707);
+}
+
+.srv-content {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-}
-
-.srv-info strong {
-  font-size: 0.94rem;
-}
-
-.srv-info p {
-  margin: 0;
-  font-size: 0.76rem;
-  color: var(--ink-muted);
-  line-height: 1.4;
-}
-
-.srv-footer {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 0.6rem;
-  margin-top: 0.25rem;
+  gap: 0.35rem;
+}
+
+.srv-title-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.srv-title-line strong {
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.25;
 }
 
 .srv-price {
-  font-size: 0.98rem;
-  font-weight: 800;
   color: var(--brand);
+  font-size: 0.94rem;
+  font-weight: 800;
+  white-space: nowrap;
 }
 
-.srv-dur {
+.srv-desc {
+  margin: 0;
+  font-size: 0.77rem;
+  color: var(--ink-muted);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.srv-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.2rem;
+}
+
+.dur-tag {
   display: inline-flex;
   align-items: center;
   gap: 0.28rem;
@@ -1773,69 +2467,51 @@ function resetForNewBooking() {
   color: var(--ink-muted);
 }
 
-/* Barbeiros */
-.search-wrap {
-  display: flex;
+.pick-cue {
+  display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.62rem 0.9rem;
-  border-radius: 10px;
-  background: #050505;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: var(--ink-muted);
+  gap: 0.25rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--brand);
 }
 
-.search-wrap input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 0.85rem;
-  outline: none;
-}
-
-.barbers-grid {
+/* PASSO 2: BARBEIROS */
+.barbers-pick-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.8rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
 }
 
-@media (min-width: 600px) {
-  .barbers-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.barber-card {
-  width: 100%;
-  text-align: left;
+.barber-pick-card {
   display: flex;
   align-items: center;
   gap: 0.9rem;
-  padding: 0.95rem 1rem;
-  border-radius: 14px;
-  background: #050505;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  color: var(--ink);
+  padding: 0.95rem;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(14, 14, 14, 0.84);
+  color: inherit;
   font-family: inherit;
+  text-align: left;
   cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease;
 }
 
-.barber-card:hover,
-.barber-card.selected {
-  border-color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 7%, #050505);
+.barber-pick-card:hover,
+.barber-pick-card.selected {
+  border-color: color-mix(in srgb, var(--brand) 75%, transparent);
+  background: color-mix(in srgb, var(--brand) 8%, rgba(16, 16, 16, 0.95));
+  transform: translateY(-2px);
 }
 
-.barber-avatar {
-  width: 56px;
-  height: 56px;
+.bp-avatar {
+  width: 60px;
+  height: 60px;
   border-radius: 999px;
   overflow: hidden;
-  border: 2px solid color-mix(in srgb, var(--brand) 65%, transparent);
-  background: #141414;
+  border: 2px solid color-mix(in srgb, var(--brand) 55%, transparent);
+  background: #111;
   color: var(--brand);
   display: grid;
   place-items: center;
@@ -1844,134 +2520,203 @@ function resetForNewBooking() {
   flex-shrink: 0;
 }
 
-.barber-avatar img {
+.bp-avatar img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.barber-meta {
+.bp-info {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.16rem;
+  gap: 0.22rem;
 }
 
-.barber-meta strong {
-  font-size: 0.95rem;
+.bp-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
 }
 
-.barber-spec {
+.bp-name-row strong {
+  font-size: 0.94rem;
+}
+
+.bp-spec {
   font-size: 0.78rem;
-  color: var(--brand);
-}
-
-.barber-meta small {
-  font-size: 0.72rem;
   color: var(--ink-muted);
 }
 
-/* Datas e Horários */
+.bp-days {
+  font-size: 0.72rem;
+  color: rgba(255, 255, 255, 0.46);
+}
+
+.avail-chip {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.avail-chip.now {
+  background: rgba(94, 224, 164, 0.14);
+  color: #79ebb4;
+  border: 1px solid rgba(94, 224, 164, 0.3);
+}
+
+.avail-chip.soon {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  color: var(--brand);
+  border: 1px solid color-mix(in srgb, var(--brand) 34%, transparent);
+}
+
+.avail-chip.off {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink-muted);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* PASSO 3: DATAS E HORÁRIOS POR PERÍODO */
 .dates-strip {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.55rem;
   overflow-x: auto;
   padding-bottom: 0.35rem;
+  scrollbar-width: thin;
 }
 
 .date-pill {
-  min-width: 78px;
-  padding: 0.65rem 0.5rem;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #050505;
-  color: var(--ink);
+  min-width: 82px;
+  padding: 0.72rem 0.55rem;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(14, 14, 14, 0.86);
+  color: inherit;
   font-family: inherit;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.14rem;
+  gap: 0.15rem;
   cursor: pointer;
   flex-shrink: 0;
+  transition: all 0.16s ease;
+}
+
+.date-pill:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--brand) 65%, transparent);
 }
 
 .date-pill.active {
   border-color: var(--brand);
-  background: var(--brand);
-  color: #090909;
+  background: color-mix(in srgb, var(--brand) 18%, #101010);
 }
 
 .date-pill.off {
   opacity: 0.42;
   cursor: not-allowed;
-  border-style: dashed;
 }
 
-.dp-week,
-.dp-month {
-  font-size: 0.66rem;
-  text-transform: capitalize;
-  opacity: 0.9;
+.dp-week {
+  font-size: 0.7rem;
+  color: var(--ink-muted);
 }
 
 .dp-day {
-  font-size: 1.05rem;
+  font-size: 1.12rem;
   font-weight: 800;
+}
+
+.dp-status {
+  font-size: 0.65rem;
+  color: var(--ink-muted);
+  text-transform: capitalize;
+  text-align: center;
+}
+
+.date-pill.active .dp-week,
+.date-pill.active .dp-day,
+.date-pill.active .dp-status {
+  color: var(--brand);
+}
+
+.slot-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+.slot-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.slot-group-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
 }
 
 .slots-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
   gap: 0.55rem;
 }
 
-@media (min-width: 560px) {
-  .slots-grid {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-}
-
 .slot-btn {
-  padding: 0.72rem 0.4rem;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #050505;
-  color: var(--ink);
+  padding: 0.72rem 0.5rem;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(14, 14, 14, 0.88);
+  color: #f4f1ea;
   font-family: inherit;
   font-size: 0.88rem;
   font-weight: 700;
-  cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.1rem;
+  gap: 0.12rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
 }
 
-.slot-btn:hover:not(:disabled),
+.slot-btn:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand);
+  transform: translateY(-1px);
+}
+
 .slot-btn.active {
   border-color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 18%, #050505);
-  color: var(--brand);
+  background: var(--brand);
+  color: #080808;
 }
 
 .slot-btn.busy {
-  opacity: 0.35;
-  cursor: not-allowed;
+  opacity: 0.34;
   text-decoration: line-through;
+  cursor: not-allowed;
 }
 
 .slot-btn small {
   font-size: 0.62rem;
-  font-weight: 500;
-  text-decoration: none;
+  font-weight: 600;
 }
 
-/* Gate de login no passo 4 */
+/* PASSO 4: AUTH GATE & FORMULÁRIO */
 .auth-gate-box {
-  padding: 1.45rem 1.25rem;
-  border-radius: 14px;
-  background: #050505;
-  border: 1px dashed color-mix(in srgb, var(--brand) 48%, transparent);
+  padding: 1.8rem 1.4rem;
+  border-radius: 18px;
+  border: 1px dashed color-mix(in srgb, var(--brand) 42%, transparent);
+  background: rgba(12, 12, 12, 0.85);
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -1979,51 +2724,27 @@ function resetForNewBooking() {
   gap: 0.7rem;
 }
 
-.auth-gate-box h3 {
+.gate-ico {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--brand) 14%, #101010);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+}
+
+.auth-gate-box h4 {
   margin: 0;
-  font-size: 1.02rem;
+  font-size: 1.05rem;
 }
 
 .auth-gate-box p {
   margin: 0;
-  font-size: 0.82rem;
-  color: var(--ink-muted);
   max-width: 440px;
+  font-size: 0.85rem;
+  color: var(--ink-muted);
   line-height: 1.5;
-}
-
-/* Passo 4 */
-.summary-pill-box {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.75rem;
-  padding: 1rem;
-  border-radius: 12px;
-  background: #050505;
-  border: 1px solid color-mix(in srgb, var(--brand) 38%, transparent);
-}
-
-@media (min-width: 600px) {
-  .summary-pill-box {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.summary-pill-box > div {
-  display: flex;
-  flex-direction: column;
-  gap: 0.18rem;
-}
-
-.summary-pill-box span {
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--ink-dim);
-}
-
-.summary-pill-box strong {
-  font-size: 0.88rem;
 }
 
 .client-form {
@@ -2034,37 +2755,31 @@ function resetForNewBooking() {
 
 .form-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.85rem;
-}
-
-@media (min-width: 600px) {
-  .form-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .field.full {
-    grid-column: span 2;
-  }
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.38rem;
+}
+
+.field.full {
+  grid-column: 1 / -1;
 }
 
 .field span {
-  font-size: 0.74rem;
+  font-size: 0.78rem;
+  font-weight: 600;
   color: var(--ink-muted);
 }
 
 .field input {
-  width: 100%;
-  min-width: 0;
   padding: 0.78rem 0.92rem;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #050505;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #070707;
   color: var(--ink);
   font-family: inherit;
   font-size: 0.88rem;
@@ -2075,109 +2790,450 @@ function resetForNewBooking() {
   border-color: var(--brand);
 }
 
-.brand-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  padding: 0.85rem 1.35rem;
-  border-radius: 999px;
-  border: 0;
-  background: var(--brand);
-  color: #090909;
+.msg-err {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: 12px;
+  background: rgba(243, 149, 149, 0.1);
+  border: 1px solid rgba(243, 149, 149, 0.28);
+  color: #f39595;
+  font-size: 0.82rem;
+}
+
+/* RESUMO LATERAL STICKY */
+.booking-aside {
+  position: sticky;
+  top: 84px;
+}
+
+.summary-card {
+  padding: 1.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.05rem;
+}
+
+.summary-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.summary-head span {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--brand);
+}
+
+.summary-head strong {
+  font-size: 1rem;
+}
+
+.summary-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.sum-row {
+  width: 100%;
+  padding: 0.72rem 0.82rem;
+  border-radius: 14px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  background: rgba(15, 15, 15, 0.65);
+  color: inherit;
   font-family: inherit;
-  font-size: 0.9rem;
-  font-weight: 800;
-  text-decoration: none;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
   cursor: pointer;
 }
 
-.brand-btn.sm {
-  padding: 0.55rem 1rem;
-  font-size: 0.8rem;
+.sum-row:disabled {
+  cursor: default;
+  opacity: 0.65;
 }
 
-.brand-btn.full {
+.sum-row.filled {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--brand) 36%, rgba(255, 255, 255, 0.12));
+  background: rgba(18, 18, 18, 0.9);
+}
+
+.sum-row small {
+  font-size: 0.67rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.sum-val {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.sum-val.inline-av {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.sum-av {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #141414;
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  font-size: 0.7rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.sum-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.sum-val strong {
+  font-size: 0.85rem;
+  display: block;
+}
+
+.sum-val span {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.sum-empty {
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.36);
+}
+
+.summary-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.85rem 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.summary-total span {
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.summary-total strong {
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: var(--brand);
+}
+
+.trust-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.trust-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.77rem;
+  color: var(--ink-muted);
+}
+
+/* VITRINE DA EQUIPE */
+.team-showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 1rem;
+}
+
+.team-card {
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1rem;
+  transition: border-color 0.2s ease, transform 0.2s ease;
+}
+
+.team-card:hover {
+  border-color: color-mix(in srgb, var(--brand) 48%, transparent);
+  transform: translateY(-2px);
+}
+
+.team-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.team-portrait {
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 2px solid color-mix(in srgb, var(--brand) 60%, transparent);
+  background: #101010;
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+
+.team-portrait img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.team-card-body h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.team-spec {
+  margin: 0.2rem 0 0.65rem;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.team-schedule-line {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.76rem;
+  color: rgba(242, 238, 230, 0.76);
+}
+
+.team-book-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0.68rem 0.95rem;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(16, 16, 16, 0.86);
+  color: #f4f1ea;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.team-book-btn:hover {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 14%, #101010);
+  color: var(--brand);
+}
+
+/* GALERIA BENTO */
+.gallery-bento {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 190px;
+  gap: 0.85rem;
+}
+
+.gal-card {
+  padding: 0;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0c0c0c;
+  cursor: pointer;
+  position: relative;
+}
+
+.gal-card.featured {
+  grid-column: span 2;
+  grid-row: span 2;
+}
+
+.gal-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.35s ease;
+}
+
+.gal-card:hover img {
+  transform: scale(1.05);
+}
+
+/* COMO FUNCIONA + LOCALIZAÇÃO */
+.closing-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.15rem;
+}
+
+.closing-card {
+  padding: 1.7rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.closing-card h3 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.how-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
   width: 100%;
 }
 
-.brand-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
+.how-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
 }
 
-.ghost-btn {
-  padding: 0.78rem 1.2rem;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: transparent;
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 0.84rem;
-  font-weight: 600;
-  cursor: pointer;
+.how-num {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--brand) 14%, #0f0f0f);
+  border: 1px solid color-mix(in srgb, var(--brand) 36%, transparent);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  font-size: 0.72rem;
+  font-weight: 800;
+  flex-shrink: 0;
 }
 
-/* Comprovante */
+.how-list strong {
+  font-size: 0.92rem;
+  display: block;
+}
+
+.how-list p {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  line-height: 1.48;
+}
+
+.loc-address {
+  margin: 0;
+  font-size: 0.94rem;
+  color: rgba(242, 238, 230, 0.82);
+  line-height: 1.55;
+}
+
+.loc-meta-box {
+  width: 100%;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  background: rgba(16, 16, 16, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.loc-meta-box small {
+  display: block;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--ink-muted);
+  margin-bottom: 0.2rem;
+}
+
+.loc-meta-box strong {
+  font-size: 0.9rem;
+}
+
+.loc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: auto;
+}
+
+/* COMPROVANTE */
 .receipt-card {
-  padding: clamp(1.4rem, 4vw, 2.2rem);
-  border-radius: 20px;
-  background: #0c0c0c;
-  border: 1px solid color-mix(in srgb, var(--brand) 48%, transparent);
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 2.2rem 1.8rem;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 0.9rem;
+  gap: 0.85rem;
 }
 
 .receipt-ico {
-  color: #5ee0a4;
-}
-
-.receipt-ico.pending {
+  width: 66px;
+  height: 66px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--brand) 16%, #111);
+  border: 1px solid color-mix(in srgb, var(--brand) 44%, transparent);
   color: var(--brand);
-}
-
-.receipt-eyebrow {
-  font-size: 0.72rem;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  color: var(--brand);
+  display: grid;
+  place-items: center;
 }
 
 .receipt-card h2 {
   margin: 0;
-  font-size: 1.4rem;
+  font-size: 1.55rem;
 }
 
 .receipt-sub {
   margin: 0;
-  font-size: 0.86rem;
   color: var(--ink-muted);
+  font-size: 0.9rem;
+  line-height: 1.55;
   max-width: 480px;
-  line-height: 1.5;
 }
 
 .receipt-details {
   width: 100%;
-  max-width: 520px;
-  margin: 0.4rem 0;
+  margin: 0.65rem 0;
   padding: 1rem 1.15rem;
-  border-radius: 14px;
-  background: #050505;
+  border-radius: 16px;
+  background: rgba(8, 8, 8, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
-  font-size: 0.85rem;
+  gap: 0.6rem;
+  text-align: left;
 }
 
 .receipt-details > div {
   display: flex;
   justify-content: space-between;
   gap: 1rem;
-  text-align: left;
+  font-size: 0.84rem;
 }
 
 .receipt-details dt {
@@ -2186,7 +3242,7 @@ function resetForNewBooking() {
 
 .receipt-details dd {
   margin: 0;
-  font-weight: 600;
+  font-weight: 700;
   text-align: right;
 }
 
@@ -2194,59 +3250,229 @@ function resetForNewBooking() {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 0.7rem;
+  gap: 0.65rem;
   margin-top: 0.4rem;
+}
+
+/* CONTA & HISTÓRICO DO CLIENTE */
+.account-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1.4rem;
+}
+
+.acc-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.acc-header h1 {
+  margin: 0.5rem 0 0;
+  font-size: clamp(1.55rem, 3.2vw, 2.2rem);
+  font-weight: 800;
+}
+
+.acc-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.acc-kpi {
+  padding: 1.15rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.acc-kpi.gold-accent {
+  border-color: color-mix(in srgb, var(--brand) 42%, transparent);
+}
+
+.acc-kpi span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.acc-kpi strong {
+  font-size: 1.55rem;
+  font-weight: 800;
+}
+
+.hist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.hist-card {
+  padding: 1.15rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.hist-main {
+  display: flex;
+  align-items: center;
+  gap: 0.95rem;
+  min-width: 0;
+}
+
+.hist-thumb {
+  width: 60px;
+  height: 60px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0c0c0c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.hist-thumb.placeholder {
+  display: grid;
+  place-items: center;
+}
+
+.hist-thumb img {
   width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hist-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.hist-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.hist-date {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  text-transform: capitalize;
+}
+
+.status-pill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+}
+
+.status-pill.pending {
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+  color: var(--brand);
+}
+
+.status-pill.confirmed {
+  background: rgba(94, 224, 164, 0.14);
+  color: #79ebb4;
+}
+
+.status-pill.completed {
+  background: rgba(94, 224, 164, 0.22);
+  color: #5ee0a4;
+}
+
+.status-pill.cancelled,
+.status-pill.no_show {
+  background: rgba(243, 149, 149, 0.14);
+  color: #f39595;
+}
+
+.hist-info h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.hist-sub {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.reject-note {
+  margin: 0.2rem 0 0;
+  font-size: 0.78rem;
+  color: #f39595;
+}
+
+.hist-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 .empty-box {
-  padding: 1.65rem;
+  padding: 2rem 1.3rem;
   text-align: center;
-  border-radius: 12px;
-  background: #050505;
-  border: 1px dashed rgba(255, 255, 255, 0.12);
   color: var(--ink-muted);
-  font-size: 0.84rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
 }
 
-.msg-err {
-  margin: 0;
-  padding: 0.75rem 0.95rem;
-  border-radius: 10px;
-  background: rgba(226, 114, 114, 0.12);
-  border: 1px solid rgba(226, 114, 114, 0.4);
-  color: #f6b0b0;
-  font-size: 0.84rem;
+.empty-box.inner {
+  border-radius: 16px;
+  background: rgba(8, 8, 8, 0.65);
+  border: 1px dashed rgba(255, 255, 255, 0.1);
 }
 
+/* FOOTER */
 .sf-footer {
+  position: relative;
+  z-index: 2;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(5, 5, 5, 0.76);
+  backdrop-filter: blur(12px);
   padding: 1.25rem 0;
-  text-align: center;
-  font-size: 0.76rem;
-  color: var(--ink-dim);
 }
 
+.footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+/* LIGHTBOX */
 .lightbox-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 160;
+  z-index: 90;
   background: rgba(0, 0, 0, 0.92);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1.25rem;
+  backdrop-filter: blur(10px);
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
 }
 
 .lightbox-close {
-  position: fixed;
-  top: 1.15rem;
-  right: 1.15rem;
-  width: 40px;
-  height: 40px;
+  position: absolute;
+  top: 1.2rem;
+  right: 1.2rem;
+  width: 42px;
+  height: 42px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(0, 0, 0, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #101010;
   color: #ffffff;
   display: grid;
   place-items: center;
@@ -2254,22 +3480,115 @@ function resetForNewBooking() {
 }
 
 .lightbox-img {
-  max-width: 100%;
-  max-height: 88vh;
-  border-radius: 14px;
+  max-width: min(94vw, 960px);
+  max-height: 85vh;
+  border-radius: 18px;
   object-fit: contain;
 }
 
 .spin {
-  animation: spinAnim 0.9s linear infinite;
+  animation: spin 0.9s linear infinite;
 }
 
-@keyframes spinAnim {
-  from {
-    transform: rotate(0deg);
-  }
+@keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* RESPONSIVIDADE */
+@media (max-width: 980px) {
+  .info-bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .booking-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .booking-aside {
+    position: static;
+  }
+
+  .gallery-bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: 170px;
+  }
+
+  .closing-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .hide-sm {
+    display: none !important;
+  }
+
+  .nav-brand-txt small {
+    display: none;
+  }
+
+  .nav-brand-txt strong {
+    max-width: 118px;
+    font-size: 0.84rem;
+  }
+
+  .nav-links button {
+    padding: 0.38rem 0.65rem;
+    font-size: 0.74rem;
+  }
+
+  .hero-card {
+    min-height: 310px;
+    padding: 1.2rem 1.15rem 1.4rem;
+    border-radius: 22px;
+  }
+
+  .hero-identity {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.9rem;
+  }
+
+  .hero-emblem {
+    width: 64px;
+    height: 64px;
+    border-radius: 16px;
+  }
+
+  .hero-actions {
+    width: 100%;
+    align-items: stretch;
+  }
+
+  .hero-secondary-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .info-bento {
+    grid-template-columns: 1fr;
+  }
+
+  .booking-stage {
+    padding: 1.05rem;
+  }
+
+  .steps-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .services-list,
+  .barbers-pick-grid,
+  .form-grid,
+  .acc-kpis {
+    grid-template-columns: 1fr;
+  }
+
+  .gal-card.featured {
+    grid-column: span 2;
+    grid-row: span 1;
   }
 }
 </style>
