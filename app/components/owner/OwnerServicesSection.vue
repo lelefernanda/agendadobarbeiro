@@ -13,6 +13,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
 import ImageCropModal from '~/components/shared/ImageCropModal.vue'
+import { useActionDialog } from '~/composables/useActionDialog'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
 import type { OptimizedImageResult } from '~/utils/optimizeImage'
@@ -331,12 +332,25 @@ async function toggleActive(srv: ServiceRow) {
   }
 }
 
+const { askConfirm, showAlert } = useActionDialog()
+
 async function deleteService(srv: ServiceRow) {
-  if (!window.confirm(`Excluir o serviço "${srv.name}"?`)) return
+  const ok = await askConfirm({
+    title: 'Excluir Serviço',
+    subtitle: srv.name,
+    description: 'Tem certeza que deseja excluir este corte/serviço da sua tabela?',
+    confirmLabel: 'Excluir Serviço',
+    tone: 'danger',
+  })
+  if (!ok) return
   const supabase = useSupabase()
   const { error } = await supabase.from('services').delete().eq('id', srv.id)
   if (error) {
-    window.alert('Não foi possível excluir este serviço (ele pode ter agendamentos vinculados). Você pode apenas pausá-lo.')
+    await showAlert({
+      title: 'Serviço vinculado ao histórico',
+      description: 'Não foi possível excluir este serviço porque já existem agendamentos vinculados a ele. Você pode apenas pausá-lo.',
+      tone: 'warn',
+    })
     return
   }
   emit('changed', `Serviço "${srv.name}" excluído.`)

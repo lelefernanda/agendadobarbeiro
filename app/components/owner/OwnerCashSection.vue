@@ -9,6 +9,7 @@ import {
   Wallet,
 } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
+import { useActionDialog } from '~/composables/useActionDialog'
 import { useAuth } from '~/composables/useAuth'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
@@ -145,9 +146,17 @@ async function handleSave() {
   }
 }
 
+const { askConfirm } = useActionDialog()
+
 async function handleDelete(id: string) {
   if (deletingId.value) return
-  if (!window.confirm('Remover este lançamento do caixa?')) return
+  const ok = await askConfirm({
+    title: 'Remover Lançamento do Caixa',
+    description: 'Deseja excluir permanentemente este lançamento do fluxo de caixa?',
+    confirmLabel: 'Remover Lançamento',
+    tone: 'danger',
+  })
+  if (!ok) return
   deletingId.value = id
   try {
     const supabase = useSupabase()

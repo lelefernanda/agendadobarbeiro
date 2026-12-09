@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
+import { useActionDialog } from '~/composables/useActionDialog'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
 
@@ -170,10 +171,21 @@ function statusLabel(status: AppointmentRow['status']): string {
   return 'Recusado / Cancelado'
 }
 
+const { askPrompt } = useActionDialog()
+
 async function updateStatus(appt: AppointmentRow, next: AppointmentRow['status']) {
   let reason: string | null | undefined = undefined
   if (next === 'cancelled' && appt.status === 'pending') {
-    const input = window.prompt('Motivo da recusa para o cliente (opcional):', '')
+    const cliName = clientById(appt.client_id)?.full_name || 'Cliente'
+    const input = await askPrompt({
+      title: 'Recusar Solicitação de Horário',
+      subtitle: `${cliName} · ${formatDate(appt.scheduled_at)} às ${formatTime(appt.scheduled_at)}`,
+      description: 'O cliente verá o status como recusado e o motivo informado (se você preencher) no histórico dele.',
+      placeholder: 'Ex.: Horário indisponível, sugiro remarcar para outro período...',
+      suggestions: ['Horário indisponível', 'Imprevisto na agenda', 'Por favor, escolha outro horário'],
+      confirmLabel: 'Confirmar Recusa',
+      tone: 'danger',
+    })
     if (input === null) return
     reason = input.trim() || null
   }

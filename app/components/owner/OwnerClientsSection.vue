@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
+import { useActionDialog } from '~/composables/useActionDialog'
 import { useAuth } from '~/composables/useAuth'
 import { useSupabase } from '~/composables/useSupabase'
 import type { Database } from '~/types/database.types'
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 }>()
 
 const { profile } = useAuth()
+const { askConfirm, askPrompt, showAlert } = useActionDialog()
 
 const subTab = ref<'appointments' | 'clients'>('appointments')
 const clientSearch = ref('')
@@ -159,11 +161,22 @@ async function handleCreateClient() {
 }
 
 async function handleDeleteClient(client: ClientRow) {
-  if (!window.confirm(`Excluir o cliente "${client.full_name}"?`)) return
+  const ok = await askConfirm({
+    title: 'Excluir Cliente',
+    subtitle: client.full_name,
+    description: 'Tem certeza que deseja remover este cadastro de cliente da unidade?',
+    confirmLabel: 'Excluir Cliente',
+    tone: 'danger',
+  })
+  if (!ok) return
   const supabase = useSupabase()
   const { error } = await supabase.from('clients').delete().eq('id', client.id)
   if (error) {
-    window.alert('Não foi possível excluir este cliente porque existem agendamentos vinculados a ele.')
+    await showAlert({
+      title: 'Não foi possível excluir',
+      description: 'Este cliente possui agendamentos vinculados ao histórico da barbearia e não pode ser removido.',
+      tone: 'warn',
+    })
     return
   }
   emit('changed', `Cliente "${client.full_name}" removido.`)
@@ -208,7 +221,16 @@ async function handleCreateAppointment() {
 async function updateApptStatus(appt: AppointmentRow, nextStatus: AppointmentRow['status'], alsoPostCash = false) {
   let reason: string | null | undefined = undefined
   if (nextStatus === 'cancelled' && appt.status === 'pending') {
-    const input = window.prompt('Motivo da recusa para o cliente (opcional, ex.: Horário indisponível):', '')
+    const cliName = clientById(appt.client_id)?.full_name || 'Cliente'
+    const input = await askPrompt({
+      title: 'Recusar Solicitação de Horário',
+      subtitle: `${cliName} · ${formatDateTime(appt.scheduled_at)}`,
+      description: 'O cliente verá o motivo informado no histórico da conta dele.',
+      placeholder: 'Ex.: Horário indisponível, escolha outro horário...',
+      suggestions: ['Horário indisponível', 'Barbeiro em folga', 'Por favor, reagende para outro horário'],
+      confirmLabel: 'Confirmar Recusa',
+      tone: 'danger',
+    })
     if (input === null) return
     reason = input.trim() || null
   }

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#000000" />
+    <title>Sem conexão — Agenda do Barbeiro</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #000000;
+        color: #f4f1ea;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1.5rem;
+      }
+      .card {
+        width: 100%;
+        max-width: 390px;
+        background: #0c0c0c;
+        border: 1px solid rgba(212, 173, 85, 0.35);
+        border-radius: 22px;
+        padding: 2rem 1.5rem;
+        text-align: center;
+      }
+      img {
+        width: 68px;
+        height: 68px;
+        border-radius: 16px;
+        border: 1.5px solid rgba(212, 173, 85, 0.55);
+        margin-bottom: 1rem;
+      }
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: 1.25rem;
+        color: #ffffff;
+      }
+      p {
+        margin: 0 0 1.4rem;
+        font-size: 0.9rem;
+        color: #a7a195;
+        line-height: 1.5;
+      }
+      button {
+        padding: 0.78rem 1.5rem;
+        border-radius: 999px;
+        border: 0;
+        background: linear-gradient(135deg, #e7c676, #d4ad55);
+        color: #080808;
+        font-size: 0.88rem;
+        font-weight: 800;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <img src="/icons/icon-192.png" alt="Agenda do Barbeiro" />
+      <h1>Você está sem internet</h1>
+      <p>Verifique sua conexão Wi-Fi ou dados móveis e toque abaixo para atualizar o aplicativo.</p>
+      <button type="button" onclick="window.location.reload()">Tentar novamente</button>
+    </div>
+  </body>
+</html>

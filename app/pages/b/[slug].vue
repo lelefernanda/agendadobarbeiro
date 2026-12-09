@@ -34,6 +34,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import ClientAuthModal from '~/components/client/ClientAuthModal.vue'
 import ClientSettingsSection, { type ClientProfileData } from '~/components/client/ClientSettingsSection.vue'
 import GoldSparklesBackground from '~/components/landing/GoldSparklesBackground.vue'
+import { useActionDialog } from '~/composables/useActionDialog'
 import { useSupabase } from '~/composables/useSupabase'
 
 interface PublicShop {
@@ -434,9 +435,17 @@ async function handleClientSignOut() {
   activeView.value = 'book'
 }
 
+const { askConfirm } = useActionDialog()
+
 async function handleCancelOwnAppointment(id: string) {
   if (!clientSessionToken.value || cancellingId.value) return
-  if (!window.confirm('Deseja cancelar este agendamento?')) return
+  const ok = await askConfirm({
+    title: 'Cancelar Agendamento',
+    description: 'Deseja realmente cancelar este horário? O espaço ficará livre novamente na agenda do barbeiro.',
+    confirmLabel: 'Confirmar Cancelamento',
+    tone: 'danger',
+  })
+  if (!ok) return
   cancellingId.value = id
   try {
     await $fetch('/api/public/client-cancel', {

@@ -32,6 +32,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import MasterSettingsSection from '~/components/console/MasterSettingsSection.vue'
 import OverviewSection from '~/components/console/OverviewSection.vue'
 import ShopInspectorModal from '~/components/console/ShopInspectorModal.vue'
+import { useActionDialog } from '~/composables/useActionDialog'
 import { useAuth } from '~/composables/useAuth'
 import { usePublicUrl } from '~/composables/usePublicUrl'
 import { useSupabase } from '~/composables/useSupabase'
@@ -674,15 +675,29 @@ function prefillFromRequest(req: RequestRow) {
   activeTab.value = 'create'
 }
 
+const { askPrompt } = useActionDialog()
+
 // Ações de Status em Barbearias
 async function updateShopStatus(shop: BarbershopRow, nextStatus: AccessStatus) {
   let reason: string | null = null
   if (nextStatus === 'blocked_temp' || nextStatus === 'blocked_permanent') {
-    const promptText =
-      nextStatus === 'blocked_temp'
-        ? 'Motivo do bloqueio temporário (opcional, ex.: Férias / Mensalidade pendente):'
-        : 'Motivo do bloqueio definitivo (opcional):'
-    const input = window.prompt(promptText, shop.block_reason || '')
+    const isTemp = nextStatus === 'blocked_temp'
+    const input = await askPrompt({
+      title: isTemp ? 'Aplicar Bloqueio Temporário' : 'Aplicar Bloqueio Definitivo',
+      subtitle: `${shop.name} · ${shop.city}`,
+      description: isTemp
+        ? 'A página da barbearia e o acesso da equipe ficarão pausados até você reativar.'
+        : 'O acesso desta barbearia será bloqueado de forma definitiva no sistema.',
+      placeholder: isTemp
+        ? 'Ex.: Mensalidade pendente, férias da unidade ou manutenção...'
+        : 'Ex.: Encerramento de contrato ou descumprimento dos termos...',
+      initialValue: shop.block_reason || '',
+      suggestions: isTemp
+        ? ['Mensalidade pendente', 'Férias / Pausa programada', 'Manutenção interna']
+        : ['Encerramento de contrato', 'Cancelamento definitivo', 'Desativação solicitada'],
+      confirmLabel: isTemp ? 'Confirmar Bloqueio Temp.' : 'Confirmar Bloqueio Def.',
+      tone: isTemp ? 'warn' : 'danger',
+    })
     if (input === null) return
     reason = input.trim() || null
   }
@@ -704,11 +719,24 @@ async function updateShopStatus(shop: BarbershopRow, nextStatus: AccessStatus) {
 async function updateUserStatus(user: ProfileRow, nextStatus: AccessStatus) {
   let reason: string | null = null
   if (nextStatus === 'blocked_temp' || nextStatus === 'blocked_permanent') {
-    const promptText =
-      nextStatus === 'blocked_temp'
-        ? 'Motivo do bloqueio temporário (opcional, ex.: Férias / Pausa):'
-        : 'Motivo do bloqueio definitivo (opcional, ex.: Desligamento):'
-    const input = window.prompt(promptText, user.block_reason || '')
+    const isTemp = nextStatus === 'blocked_temp'
+    const roleTxt = user.role === 'owner' ? 'Dono' : 'Barbeiro'
+    const input = await askPrompt({
+      title: isTemp ? 'Aplicar Bloqueio Temporário' : 'Aplicar Bloqueio Definitivo',
+      subtitle: `${user.full_name} · ${roleTxt}`,
+      description: isTemp
+        ? 'Este usuário não conseguirá entrar no painel até que o acesso seja liberado novamente.'
+        : 'O login deste usuário será bloqueado definitivamente e removido das escalas ativas.',
+      placeholder: isTemp
+        ? 'Ex.: Férias, afastamento ou pausa temporária...'
+        : 'Ex.: Desligamento da barbearia ou encerramento de conta...',
+      initialValue: user.block_reason || '',
+      suggestions: isTemp
+        ? ['Férias / Pausa', 'Afastamento temporário', 'Revisão cadastral']
+        : ['Desligamento da equipe', 'Encerramento de conta', 'Bloqueio de segurança'],
+      confirmLabel: isTemp ? 'Confirmar Bloqueio Temp.' : 'Confirmar Bloqueio Def.',
+      tone: isTemp ? 'warn' : 'danger',
+    })
     if (input === null) return
     reason = input.trim() || null
   }
