@@ -34,3 +34,6 @@ public/frames/*
 !public/frames/frame_0141.webp
 !public/frames/frame_0186.webp
 !public/frames/frame_0235.webp
+
+# Local Android APK builds & private signing keystore
+app-android/

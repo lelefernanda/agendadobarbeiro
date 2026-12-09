@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.agendadobarbeiro.twa",
+      "sha256_cert_fingerprints": [
+        "7A:14:49:B4:20:A7:E4:12:6D:C1:7F:C2:D9:1E:65:AB:A2:AE:DA:D6:97:FB:B6:75:FA:6D:14:9E:E4:1F:DE:BF"
+      ]
+    }
+  }
+]
