@@ -47,7 +47,10 @@ const myClients = ref<ClientRow[]>([])
 const shopServices = ref<ServiceRow[]>([])
 
 let syncInterval: ReturnType<typeof setInterval> | null = null
+let realtimeChannel: ReturnType<ReturnType<typeof useSupabase>['channel']> | null = null
 let isFetching = false
+
+const pendingApptsCount = computed(() => myAppointments.value.filter((a) => a.status === 'pending').length)
 
 function notify(msg: string) {
   toastMsg.value = msg
@@ -129,6 +132,25 @@ onMounted(async () => {
     syncInterval = setInterval(() => {
       if (document.visibilityState === 'visible') fetchBarberData(true)
     }, 30000)
+
+    if (profile.value) {
+      const supabase = useSupabase()
+      realtimeChannel = supabase
+        .channel(`barber-appts-${profile.value.id}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'appointments',
+            filter: `barber_id=eq.${profile.value.id}`,
+          },
+          () => {
+            fetchBarberData(true)
+          },
+        )
+        .subscribe()
+    }
   }
 })
 
@@ -138,6 +160,10 @@ onBeforeUnmount(() => {
     document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
   }
   if (syncInterval) clearInterval(syncInterval)
+  if (realtimeChannel) {
+    useSupabase().removeChannel(realtimeChannel)
+    realtimeChannel = null
+  }
 })
 
 async function copyShopBookingLink() {
@@ -184,6 +210,7 @@ const sectionHeading = computed(() => {
         <button type="button" :class="{ active: activeTab === 'agenda' }" @click="activeTab = 'agenda'">
           <CalendarCheck :size="16" />
           <span>Minha Agenda</span>
+          <span v-if="pendingApptsCount > 0" class="nav-pill gold-pill">{{ pendingApptsCount }}</span>
         </button>
         <button type="button" :class="{ active: activeTab === 'cuts' }" @click="activeTab = 'cuts'">
           <Scissors :size="16" />
@@ -244,7 +271,7 @@ const sectionHeading = computed(() => {
 
         <nav class="mobile-tabs" role="tablist">
           <button type="button" :class="{ active: activeTab === 'agenda' }" @click="activeTab = 'agenda'">
-            <CalendarCheck :size="14" /> Agenda
+            <CalendarCheck :size="14" /> Agenda{{ pendingApptsCount > 0 ? ` (${pendingApptsCount})` : '' }}
           </button>
           <button type="button" :class="{ active: activeTab === 'cuts' }" @click="activeTab = 'cuts'">
             <Scissors :size="14" /> Cortes
@@ -496,6 +523,12 @@ const sectionHeading = computed(() => {
   background: rgba(212, 173, 85, 0.12);
   border-color: rgba(212, 173, 85, 0.38);
   color: var(--gold-light);
+}
+
+.nav-pill.gold-pill {
+  background: rgba(212, 173, 85, 0.24);
+  color: #f3d284;
+  border: 1px solid rgba(212, 173, 85, 0.5);
 }
 
 .nav-pill {

@@ -121,6 +121,24 @@ const monthStats = computed(() => {
 
 const pendingApptsCount = computed(() => props.appointments.filter((a) => a.status === 'pending').length)
 
+const userPickedFilter = ref(false)
+function selectFilter(next: 'pending' | 'today' | 'upcoming' | 'week' | 'completed' | 'all') {
+  userPickedFilter.value = true
+  filterMode.value = next
+}
+
+watch(
+  pendingApptsCount,
+  (count) => {
+    if (count > 0 && !userPickedFilter.value) {
+      filterMode.value = 'pending'
+    } else if (count === 0 && filterMode.value === 'pending') {
+      filterMode.value = 'upcoming'
+    }
+  },
+  { immediate: true },
+)
+
 const filteredAppointments = computed(() => {
   const now = new Date()
   const startOfToday = new Date(now)
@@ -268,15 +286,15 @@ async function handleCreateWalkIn() {
             v-if="pendingApptsCount > 0"
             type="button"
             :class="{ active: filterMode === 'pending' }"
-            @click="filterMode = 'pending'"
+            @click="selectFilter('pending')"
           >
             Pendentes ({{ pendingApptsCount }})
           </button>
-          <button type="button" :class="{ active: filterMode === 'today' }" @click="filterMode = 'today'">Hoje</button>
-          <button type="button" :class="{ active: filterMode === 'upcoming' }" @click="filterMode = 'upcoming'">Próximos</button>
-          <button type="button" :class="{ active: filterMode === 'week' }" @click="filterMode = 'week'">7 dias</button>
-          <button type="button" :class="{ active: filterMode === 'completed' }" @click="filterMode = 'completed'">Concluídos</button>
-          <button type="button" :class="{ active: filterMode === 'all' }" @click="filterMode = 'all'">Todos</button>
+          <button type="button" :class="{ active: filterMode === 'today' }" @click="selectFilter('today')">Hoje</button>
+          <button type="button" :class="{ active: filterMode === 'upcoming' }" @click="selectFilter('upcoming')">Próximos</button>
+          <button type="button" :class="{ active: filterMode === 'week' }" @click="selectFilter('week')">7 dias</button>
+          <button type="button" :class="{ active: filterMode === 'completed' }" @click="selectFilter('completed')">Concluídos</button>
+          <button type="button" :class="{ active: filterMode === 'all' }" @click="selectFilter('all')">Todos</button>
         </div>
 
         <button type="button" class="pill-primary sm" @click="openNewAppointment()">

@@ -130,10 +130,42 @@ function handleVisibilityOrFocus() {
   }
 }
 
+const pendingApptsCount = computed(() => unitAppointments.value.filter((a) => a.status === 'pending').length)
+
+let realtimeChannel: ReturnType<ReturnType<typeof useSupabase>['channel']> | null = null
+
+function subscribeShopRealtime(shopId: string | null) {
+  const supabase = useSupabase()
+  if (realtimeChannel) {
+    supabase.removeChannel(realtimeChannel)
+    realtimeChannel = null
+  }
+  if (!shopId || !import.meta.client) return
+
+  realtimeChannel = supabase
+    .channel(`owner-appts-${shopId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'appointments',
+        filter: `barbershop_id=eq.${shopId}`,
+      },
+      () => {
+        fetchUnitData(true)
+      },
+    )
+    .subscribe()
+}
+
 watch(
   () => activeOwnerShopId.value,
-  () => {
-    if (authorized.value) fetchUnitData(false)
+  (shopId) => {
+    if (authorized.value) {
+      fetchUnitData(false)
+      subscribeShopRealtime(shopId)
+    }
   },
 )
 
@@ -145,6 +177,7 @@ onMounted(async () => {
   }
   authorized.value = true
   await fetchUnitData(false)
+  subscribeShopRealtime(activeOwnerShopId.value)
 
   if (import.meta.client) {
     window.addEventListener('focus', handleVisibilityOrFocus)
@@ -161,6 +194,10 @@ onBeforeUnmount(() => {
     document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
   }
   if (syncInterval) clearInterval(syncInterval)
+  if (realtimeChannel) {
+    useSupabase().removeChannel(realtimeChannel)
+    realtimeChannel = null
+  }
 })
 
 async function copyPublicLink() {
@@ -261,6 +298,7 @@ const sectionHeading = computed(() => {
         <button type="button" :class="{ active: activeTab === 'clients' }" @click="activeTab = 'clients'">
           <CalendarCheck :size="16" />
           <span>Clientes &amp; Agenda</span>
+          <span v-if="pendingApptsCount > 0" class="nav-pill gold-pill">{{ pendingApptsCount }}</span>
         </button>
         <button type="button" :class="{ active: activeTab === 'branding' }" @click="activeTab = 'branding'">
           <Palette :size="16" />
@@ -683,6 +721,12 @@ const sectionHeading = computed(() => {
   background: rgba(212, 173, 85, 0.12);
   border-color: rgba(212, 173, 85, 0.38);
   color: var(--gold-light);
+}
+
+.nav-pill.gold-pill {
+  background: rgba(212, 173, 85, 0.24);
+  color: #f3d284;
+  border: 1px solid rgba(212, 173, 85, 0.5);
 }
 
 .nav-pill {
