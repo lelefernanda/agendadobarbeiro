@@ -150,7 +150,11 @@ export default defineEventHandler(async (event) => {
       avatar_url: a.barber_avatar,
       count: (prevB?.count ?? 0) + 1,
     })
+  }
 
+  // Prioriza serviços já concluídos para "Mais feito" (fallback para válidos se 0 concluídos)
+  const servicePool = completed.length > 0 ? completed : validAppts
+  for (const a of servicePool) {
     const prevS = serviceCounts.get(a.service_id)
     serviceCounts.set(a.service_id, {
       name: a.service_name,

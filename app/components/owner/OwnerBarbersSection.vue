@@ -114,11 +114,9 @@ function initialsOf(name: string): string {
 
 function formatWorkDays(days: number[]): string {
   if (!days || days.length === 0) return 'Sem dias'
-  return days
-    .slice()
-    .sort((a, b) => a - b)
-    .map((d) => dayOptions.find((o) => o.id === d)?.label || '')
-    .filter(Boolean)
+  return dayOptions
+    .filter((o) => days.includes(o.id))
+    .map((o) => o.label)
     .join(', ')
 }
 

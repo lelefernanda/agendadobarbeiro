@@ -67,14 +67,22 @@ function statusLabel(status: AccessStatus): string {
   return 'Bloqueio Def.'
 }
 
+const dayOrderMonSun = [1, 2, 3, 4, 5, 6, 0]
+
 function formatWorkDays(days: number[]): string {
   if (!days || days.length === 0) return 'Sem dias definidos'
-  return days
-    .slice()
-    .sort((a, b) => a - b)
+  return dayOrderMonSun
+    .filter((d) => days.includes(d))
     .map((d) => dayNames[d] ?? '')
     .filter(Boolean)
     .join(', ')
+}
+
+function barberStatusLabel(status: AccessStatus): string {
+  if (status === 'active') return 'Ativo'
+  if (status === 'pending') return 'Pendente'
+  if (status === 'blocked_temp') return 'Bloqueio Temp.'
+  return 'Bloqueio Def.'
 }
 
 function waUrl(phone: string): string {
@@ -217,7 +225,7 @@ async function copyLink() {
                 <div class="team-main">
                   <div class="team-name-line">
                     <strong>{{ item.link.display_name }}</strong>
-                    <span class="status-pill sm" :class="item.link.access_status">{{ statusLabel(item.link.access_status) }}</span>
+                    <span class="status-pill sm" :class="item.link.access_status">{{ barberStatusLabel(item.link.access_status) }}</span>
                   </div>
                   <span class="team-sub">
                     {{ item.profile?.email || '—' }}
@@ -226,7 +234,7 @@ async function copyLink() {
                   <span class="team-schedule">
                     <Clock :size="12" />
                     {{ formatWorkDays(item.link.work_days) }} · {{ item.link.work_start.slice(0, 5) }} às {{ item.link.work_end.slice(0, 5) }}
-                    · {{ item.appointmentsCount }} agendamentos
+                    · {{ item.appointmentsCount }} {{ item.appointmentsCount === 1 ? 'agendamento' : 'agendamentos' }}
                   </span>
                 </div>
                 <div v-if="item.profile" class="team-actions">

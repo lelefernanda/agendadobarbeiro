@@ -112,12 +112,12 @@ const currentWeekBars = computed(() => {
   }))
 })
 
-// Próximos agendamentos (hoje e futuros)
+// Próximos agendamentos (hoje e futuros, somente pendentes ou confirmados)
 const upcomingAppts = computed(() => {
   const now = new Date()
   now.setHours(0, 0, 0, 0)
   return props.appointments
-    .filter((a) => new Date(a.scheduled_at) >= now && a.status !== 'cancelled')
+    .filter((a) => new Date(a.scheduled_at) >= now && (a.status === 'pending' || a.status === 'confirmed'))
     .slice()
     .sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime())
     .slice(0, 5)

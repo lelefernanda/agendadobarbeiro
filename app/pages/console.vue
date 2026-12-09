@@ -240,14 +240,21 @@ function initialsOf(name: string): string {
   return ((parts[0]?.[0] || '') + (parts[1]?.[0] || parts[0]?.[1] || '')).toUpperCase() || 'U'
 }
 
+const DAY_ORDER_MON_SUN = [1, 2, 3, 4, 5, 6, 0]
+
 function formatWorkDays(days: number[]): string {
   if (!days || days.length === 0) return 'Sem dias'
-  return days
-    .slice()
-    .sort((a, b) => a - b)
+  return DAY_ORDER_MON_SUN
+    .filter((d) => days.includes(d))
     .map((d) => DAY_NAMES[d] ?? '')
     .filter(Boolean)
     .join(', ')
+}
+
+function requestStatusLabel(status: string): string {
+  if (status === 'approved') return 'Aprovada'
+  if (status === 'rejected') return 'Rejeitada'
+  return 'Pendente'
 }
 
 function statusLabel(status: AccessStatus): string {
@@ -1281,7 +1288,7 @@ const currentSectionTitle = computed(() => {
                   </p>
                   <p class="row-sub">Endereço: {{ req.address }}</p>
                 </div>
-                <span class="status-pill" :class="req.status">{{ req.status }}</span>
+                <span class="status-pill" :class="req.status">{{ requestStatusLabel(req.status) }}</span>
               </div>
 
               <div v-if="parseRequestedBarbers(req.requested_barbers).length > 0" class="barber-chips">
@@ -1314,7 +1321,7 @@ const currentSectionTitle = computed(() => {
               </div>
 
               <div class="row-actions">
-                <button type="button" class="act-btn gold" @click="prefillFromRequest(req)">
+                <button v-if="req.status === 'pending'" type="button" class="act-btn gold" @click="prefillFromRequest(req)">
                   <UserPlus :size="14" />
                   <span>
                     {{
@@ -1336,7 +1343,7 @@ const currentSectionTitle = computed(() => {
                   <span>WhatsApp</span>
                 </a>
                 <button
-                  v-if="req.status !== 'approved'"
+                  v-if="req.status === 'pending'"
                   type="button"
                   class="act-btn ok"
                   @click="setRequestStatus(req, 'approved')"
@@ -1345,7 +1352,7 @@ const currentSectionTitle = computed(() => {
                   <span>Só Marcar Aprovada</span>
                 </button>
                 <button
-                  v-if="req.status !== 'rejected'"
+                  v-if="req.status === 'pending'"
                   type="button"
                   class="act-btn danger"
                   @click="setRequestStatus(req, 'rejected')"
@@ -1488,7 +1495,7 @@ const currentSectionTitle = computed(() => {
             <div class="toolbar-right">
               <select v-model="userShopFilter" class="select-input">
                 <option value="all">Todas as barbearias</option>
-                <option v-for="s in shops" :key="s.id" :value="s.id">{{ s.name }}</option>
+                <option v-for="s in shops" :key="s.id" :value="s.id">{{ s.name }} · {{ s.city }}</option>
               </select>
               <select v-model="userRoleFilter" class="select-input">
                 <option value="all">Donos e Barbeiros</option>
@@ -1534,7 +1541,11 @@ const currentSectionTitle = computed(() => {
                     </p>
                     <template v-else>
                       <p v-for="link in linksForBarber(u.id)" :key="link.id" class="row-sub">
-                        Barbearia: <strong>{{ shopById(link.barbershop_id)?.name || 'Unidade' }}</strong>
+                        Barbearia:
+                        <strong>
+                          {{ shopById(link.barbershop_id)?.name || 'Unidade' }}
+                          <template v-if="shopById(link.barbershop_id)?.city"> ({{ shopById(link.barbershop_id)?.city }})</template>
+                        </strong>
                         <template v-if="link.specialty"> · {{ link.specialty }}</template>
                         · Escala: {{ formatWorkDays(link.work_days) }} ({{ link.work_start.slice(0, 5) }}–{{ link.work_end.slice(0, 5) }})
                       </p>

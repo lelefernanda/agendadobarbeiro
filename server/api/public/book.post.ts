@@ -15,11 +15,16 @@ function onlyDigits(val: string): string {
   return val.replace(/\D/g, '')
 }
 
-function toLocalDateKey(d: Date): string {
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
+const BRAZIL_TZ = 'America/Sao_Paulo'
+
+function toBrazilDateKey(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: BRAZIL_TZ }).format(d)
+}
+
+function getBrazilWeekday(d: Date): number {
+  const short = new Intl.DateTimeFormat('en-US', { timeZone: BRAZIL_TZ, weekday: 'short' }).format(d)
+  const map: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+  return map[short] ?? d.getUTCDay()
 }
 
 export default defineEventHandler(async (event) => {
@@ -108,17 +113,20 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Profissional indisponível nesta barbearia.' })
   }
 
-  const dateKey = toLocalDateKey(startDate)
+  const dateKey = toBrazilDateKey(startDate)
   if ((barber.blocked_dates ?? []).includes(dateKey)) {
     throw createError({ statusCode: 409, statusMessage: 'Este profissional não está atendendo nesta data.' })
   }
 
-  // 4. Verifica conflito de horário para este barbeiro
+  const weekday = getBrazilWeekday(startDate)
+  if (Array.isArray(barber.work_days) && barber.work_days.length > 0 && !barber.work_days.includes(weekday)) {
+    throw createError({ statusCode: 409, statusMessage: 'Este profissional não trabalha neste dia da semana.' })
+  }
+
+  // 4. Verifica conflito de horário para este barbeiro (janela de ±24h para evitar borda de fuso)
   const endDate = new Date(startDate.getTime() + srv.duration_minutes * 60 * 1000)
-  const dayStart = new Date(startDate)
-  dayStart.setHours(0, 0, 0, 0)
-  const dayEnd = new Date(dayStart)
-  dayEnd.setDate(dayStart.getDate() + 1)
+  const windowStart = new Date(startDate.getTime() - 24 * 60 * 60 * 1000)
+  const windowEnd = new Date(startDate.getTime() + 24 * 60 * 60 * 1000)
 
   const { data: existingAppts } = await adminClient
     .from('appointments')
@@ -126,8 +134,8 @@ export default defineEventHandler(async (event) => {
     .eq('barbershop_id', shop.id)
     .eq('barber_id', barber.barber_id)
     .in('status', ['pending', 'confirmed'])
-    .gte('scheduled_at', dayStart.toISOString())
-    .lt('scheduled_at', dayEnd.toISOString())
+    .gte('scheduled_at', windowStart.toISOString())
+    .lt('scheduled_at', windowEnd.toISOString())
 
   const hasConflict = (existingAppts ?? []).some((a) => {
     const aStart = new Date(a.scheduled_at).getTime()

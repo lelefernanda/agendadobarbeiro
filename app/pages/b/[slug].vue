@@ -150,6 +150,7 @@ useHead(() => ({
 }))
 
 // Sessão & Conta do Cliente (E-mail/Senha ou Google)
+const isHydrated = ref(false)
 const activeView = ref<'book' | 'account' | 'settings'>('book')
 const historyFilter = ref<'all' | 'upcoming' | 'completed' | 'cancelled'>('all')
 const authModalOpen = ref(false)
@@ -251,6 +252,18 @@ function initialsOf(name: string): string {
   return ((parts[0]?.[0] || '') + (parts[1]?.[0] || parts[0]?.[1] || '')).toUpperCase() || 'C'
 }
 
+function shopMonogram(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/^(barbearia|studio|sal[aã]o|espa[cç]o)\s+/i, '')
+    .trim()
+  const parts = (cleaned || name).split(/\s+/).filter((p) => p !== '&' && p.length > 1)
+  if (parts.length >= 2) {
+    return `${parts[0]![0]}${parts[1]![0]}`.toUpperCase()
+  }
+  return (cleaned || name).slice(0, 2).toUpperCase()
+}
+
 function firstNameOf(name: string): string {
   return name.trim().split(/\s+/)[0] || name
 }
@@ -315,6 +328,15 @@ const shopHoursInfo = computed(() => {
   const toHHMM = (min: number) =>
     `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
 
+  if (!isHydrated.value) {
+    return {
+      daysLabel: formatWorkRange(Array.from(allDaysSet)),
+      hoursLabel: `${toHHMM(earliestStart)} às ${toHHMM(latestEnd)}`,
+      isOpenNow: false,
+      closingAt: '',
+    }
+  }
+
   const now = new Date()
   const todayWeekday = now.getDay()
   const todayKey = toDateKey(now)
@@ -342,6 +364,9 @@ const shopHoursInfo = computed(() => {
 
 // Verifica próximo dia disponível de um barbeiro (para mostrar badge nos cards da equipe)
 function nextAvailabilityLabel(barber: PublicBarber): { text: string; tone: 'now' | 'soon' | 'off' } {
+  if (!isHydrated.value) {
+    return { text: 'Ver agenda', tone: 'soon' }
+  }
   const days = barber.work_days ?? []
   const blocked = new Set(barber.blocked_dates ?? [])
   const today = new Date()
@@ -372,7 +397,7 @@ function nextAvailabilityLabel(barber: PublicBarber): { text: string; tone: 'now
 }
 
 async function loadClientSession() {
-  if (!import.meta.client) return
+  if (!import.meta.client || loadingAccount.value) return
   const supabase = useSupabase()
   const { data } = await supabase.auth.getSession()
   const token = data.session?.access_token ?? null
@@ -428,6 +453,7 @@ async function handleCancelOwnAppointment(id: string) {
 let authSub: { unsubscribe: () => void } | null = null
 
 onMounted(async () => {
+  isHydrated.value = true
   await loadClientSession()
   const supabase = useSupabase()
   const { data } = supabase.auth.onAuthStateChange(async (event, session) => {
@@ -750,7 +776,7 @@ const averageTicketCents = computed(() => {
           <button type="button" class="nav-brand" @click="scrollToSection('topo')">
             <span class="nav-logo">
               <img v-if="shop.logo_url" :src="shop.logo_url" :alt="shop.name" />
-              <template v-else>{{ shop.name.slice(0, 2).toUpperCase() }}</template>
+              <template v-else>{{ shopMonogram(shop.name) }}</template>
             </span>
             <span class="nav-brand-txt">
               <strong>{{ shop.name }}</strong>
@@ -793,11 +819,12 @@ const averageTicketCents = computed(() => {
             <button
               v-if="isClientLoggedIn"
               type="button"
+              aria-label="Configurações"
               :class="{ active: activeView === 'settings' }"
               @click="activeView = 'settings'"
             >
               <Settings :size="13" />
-              <span class="hide-xs">Configurações</span>
+              <span>Configurações</span>
             </button>
           </nav>
 
@@ -950,7 +977,8 @@ const averageTicketCents = computed(() => {
                 <span><Calendar :size="13" class="brand-txt" /> Agendamentos</span>
                 <strong>{{ clientAccount.stats.totalCount }}</strong>
                 <small v-if="clientAccount.stats.pendingCount || clientAccount.stats.confirmedCount">
-                  {{ clientAccount.stats.pendingCount }} aguardando · {{ clientAccount.stats.confirmedCount }} confirmados
+                  {{ clientAccount.stats.pendingCount }} aguardando · {{ clientAccount.stats.confirmedCount }}
+                  {{ clientAccount.stats.confirmedCount === 1 ? 'confirmado' : 'confirmados' }}
                 </small>
                 <small v-else>Nenhum horário ativo agora</small>
               </article>
@@ -1140,7 +1168,7 @@ const averageTicketCents = computed(() => {
                 <div class="hero-identity">
                   <div class="hero-emblem">
                     <img v-if="shop.logo_url" :src="shop.logo_url" :alt="shop.name" />
-                    <span v-else>{{ shop.name.slice(0, 2).toUpperCase() }}</span>
+                    <span v-else>{{ shopMonogram(shop.name) }}</span>
                   </div>
 
                   <div class="hero-copy">
@@ -1804,10 +1832,10 @@ const averageTicketCents = computed(() => {
 
 /* Superfície translúcida pura preta que deixa os brilhos dourados aparecerem atrás */
 .glass-card {
-  background: rgba(10, 10, 10, 0.78);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(10, 10, 10, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 22px;
 }
 
@@ -2521,7 +2549,7 @@ const averageTicketCents = computed(() => {
 }
 
 .steps-bar button:disabled {
-  opacity: 0.36;
+  opacity: 0.56;
   cursor: not-allowed;
 }
 
@@ -3226,7 +3254,7 @@ const averageTicketCents = computed(() => {
 /* VITRINE DA EQUIPE */
 .team-showcase-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 1rem;
 }
 
@@ -4112,8 +4140,31 @@ const averageTicketCents = computed(() => {
     display: none !important;
   }
 
-  .hide-xs {
-    display: none !important;
+  .nav-row {
+    flex-wrap: wrap;
+    row-gap: 0.55rem;
+    padding-top: 0.65rem;
+    padding-bottom: 0.65rem;
+  }
+
+  .nav-brand {
+    flex: 1 1 auto;
+  }
+
+  .nav-auth {
+    flex-shrink: 0;
+  }
+
+  .nav-links {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .nav-links::-webkit-scrollbar {
+    display: none;
   }
 
   .nav-brand-txt small {
@@ -4121,13 +4172,16 @@ const averageTicketCents = computed(() => {
   }
 
   .nav-brand-txt strong {
-    max-width: 118px;
-    font-size: 0.84rem;
+    max-width: 160px;
+    font-size: 0.88rem;
   }
 
   .nav-links button {
-    padding: 0.38rem 0.65rem;
-    font-size: 0.74rem;
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: nowrap;
+    padding: 0.42rem 0.6rem;
+    font-size: 0.73rem;
   }
 
   .hero-card {
