@@ -178,7 +178,15 @@ export function useAuth() {
       })
 
       if (error) {
-        return { ok: false, failCode: 'invalid_credentials' }
+        const status = (error as { status?: number }).status ?? 0
+        const msg = (error.message || '').toLowerCase()
+        const isServerOrNetwork =
+          status === 0 ||
+          status >= 500 ||
+          msg.includes('failed to fetch') ||
+          msg.includes('network') ||
+          msg.includes('timeout')
+        return { ok: false, failCode: isServerOrNetwork ? 'generic' : 'invalid_credentials' }
       }
 
       return await resolveSessionContext()
